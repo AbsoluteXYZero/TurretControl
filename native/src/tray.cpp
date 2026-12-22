@@ -36,7 +36,8 @@ constexpr UINT kBalloonIconMs = 30000;
 constexpr UINT kKeyboardIconId = 1;
 constexpr UINT kMouseIconId = 2;
 
-enum MenuCommand { kMenuOpen = 1, kMenuResync, kMenuReconnect, kMenuExit };
+// [ZeroLabs] 2026-12-21 8:53 PM - edited: added Open log folder
+enum MenuCommand { kMenuOpen = 1, kMenuResync, kMenuReconnect, kMenuExit, kMenuOpenLog };
 
 // Battery color levels: white above 15%, warning from 6% to 15%, danger at 5% or less.
 constexpr int kWarningPercent = 15;
@@ -551,6 +552,8 @@ void Tray::ShowMenu() {
     AppendMenuW(menu, MF_STRING, kMenuOpen, L"Open Turret Control");
     AppendMenuW(menu, MF_STRING, kMenuResync, L"Resync lighting now");
     AppendMenuW(menu, MF_STRING, kMenuReconnect, L"Reconnect and apply all settings");
+    // [ZeroLabs] 2026-12-21 8:53 PM - added: opens the folder of log.txt and settings.json
+    AppendMenuW(menu, MF_STRING, kMenuOpenLog, L"Open log folder");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
     SetMenuDefaultItem(menu, kMenuOpen, FALSE);
@@ -569,6 +572,10 @@ void Tray::ShowMenu() {
         onResync();
     } else if (command == kMenuReconnect && onReconnect) {
         onReconnect();
+    } else if (command == kMenuOpenLog) {
+        // [ZeroLabs] 2026-12-21 8:53 PM - added: opens the folder of log.txt and settings.json
+        std::wstring folder = AppDataFolder().wstring();
+        ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (command == kMenuExit && onExit) {
         onExit();
     }

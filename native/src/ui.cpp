@@ -934,7 +934,11 @@ ImVec2 MainWindow::DrawBody() {
     // One line in the body font, from the section's left edge (the small font scaled to fit was too small to
     // read). Scaled down only if it still does not fit; never wrapped or cut.
     ImGui::SetCursorPosX(style.WindowPadding.x);
+    // [ZeroLabs] 2026-12-21 8:53 PM - edited: while the log is on, the note gives its location
     const char* note = "The log holds only the app's own events, to help fix problems. It never records your keys.";
+    if (ui_.loggingEnabled) {
+        note = "Writing to %APPDATA%\\TurretControl\\log.txt. The tray menu has Open log folder.";
+    }
     ImGui::PushFont(bodyFont_);
     float noteWidth = ImGui::CalcTextSize(note).x;
     float room = contentRight - ImGui::GetCursorPosX();

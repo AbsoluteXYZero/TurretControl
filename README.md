@@ -52,7 +52,7 @@ The exe is not signed. The first time you run it, Windows SmartScreen may show "
 
 The app keeps its settings in `%APPDATA%\TurretControl\settings.json`.
 
-**Diagnostic log:** off by default. Turn it on in the settings window (**General > Diagnostic log**) only to help find a problem. It then writes `log.txt` in the same folder. The log holds only the app's own events, such as connections, device wakes, failed commands and settings sent. It never records the keys you type or the mouse movements.
+**Diagnostic log:** off by default. Turn it on in the settings window (**General > Diagnostic log**) only to help find a problem. It then writes `log.txt` in the same folder, and the settings window shows that path. The tray menu item **Open log folder** opens the folder. The log holds only the app's own events, such as connections, device wakes, failed commands and settings sent. It never records the keys you type or the mouse movements.
 
 ## How it behaves
 
