@@ -1,0 +1,9 @@
+# Build output
+native/build/
+dist-native/
+
+# Local only: never published
+legacy/
+reference/
+previews/
+razer-driver-backup/

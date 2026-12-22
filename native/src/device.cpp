@@ -1,0 +1,839 @@
+// [ZeroLabs] 2026-11-26 - Device worker. Each function is a port of the PowerShell function with the same name
+// (Set-Lighting -> SetLighting, Update-Status -> UpdateStatus, ...), with the same comments on why.
+#include "device.h"
+#include "hid.h"
+#include "log.h"
+#include "spectrum.h"
+
+#include <windows.h>
+#include <tlhelp32.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+
+namespace {
+
+constexpr uint8_t kNoStore = 0x00;
+constexpr uint8_t kVarStore = 0x01;
+constexpr uint8_t kZeroLed = 0x00;
+
+// Battery color levels: white above 15%, warning from 6% to 15%, danger at 5% or less.
+constexpr int kWarningPercent = 15;
+constexpr int kDangerPercent = 5;
+
+constexpr int kMinDpi = 100;
+constexpr int kMaxDpi = 16000;
+
+// The low-battery blink runs at 75% brightness.
+constexpr uint8_t kMouseWarningBrightness = 191;
+
+struct Rgb {
+    uint8_t red = 0;
+    uint8_t green = 0;
+    uint8_t blue = 0;
+};
+
+Rgb ParseHex(const std::string& hex) {
+    Rgb color;
+    if (hex.size() != 6) {
+        return color;
+    }
+    try {
+        color.red = static_cast<uint8_t>(std::stoi(hex.substr(0, 2), nullptr, 16));
+        color.green = static_cast<uint8_t>(std::stoi(hex.substr(2, 2), nullptr, 16));
+        color.blue = static_cast<uint8_t>(std::stoi(hex.substr(4, 2), nullptr, 16));
+    } catch (...) {
+        return Rgb();
+    }
+    return color;
+}
+
+// Scales a color to the brightness setting (0-255), for the mouse.
+Rgb Scaled(Rgb color, int brightness) {
+    double scale = brightness / 255.0;
+    color.red = static_cast<uint8_t>(std::lround(color.red * scale));
+    color.green = static_cast<uint8_t>(std::lround(color.green * scale));
+    color.blue = static_cast<uint8_t>(std::lround(color.blue * scale));
+    return color;
+}
+
+struct Request {
+    uint8_t size = 0;
+    std::vector<uint8_t> args;
+};
+
+void AddColor(std::vector<uint8_t>& args, Rgb color) {
+    args.push_back(color.red);
+    args.push_back(color.green);
+    args.push_back(color.blue);
+}
+
+// The extended matrix effect request (0x0F 0x02): [storage, led, effect, ...].
+Request EffectRequest(const Settings& settings, std::string effect, bool keyboard) {
+    Rgb color1 = ParseHex(settings.color1);
+    Rgb color2 = ParseHex(settings.color2);
+    uint8_t speed = static_cast<uint8_t>(std::clamp(settings.effectSpeed, 1, 3));
+
+    // The mouse colors carry the brightness (its brightness command is set to 100%, because the mouse ignores it in
+    // some states). Effects without a color (random breathing) cannot be scaled.
+    if (!keyboard) {
+        color1 = Scaled(color1, settings.brightness);
+        color2 = Scaled(color2, settings.brightness);
+        // The mouse has no wave or starlight effect. Give it the nearest effect it has.
+        if (effect == "wave") {
+            effect = "spectrum";
+        }
+        if (effect == "starlight") {
+            effect = "breath-single";
+        }
+    }
+
+    Request request;
+    if (effect == "off") {
+        request.size = 0x06;
+        request.args = {kNoStore, kZeroLed, 0x00};
+    } else if (effect == "static") {
+        request.size = 0x09;
+        request.args = {kNoStore, kZeroLed, 0x01, 0x00, 0x00, 0x01};
+        AddColor(request.args, color1);
+    } else if (effect == "breath-single") {
+        request.size = 0x09;
+        request.args = {kNoStore, kZeroLed, 0x02, 0x01, 0x00, 0x01};
+        AddColor(request.args, color1);
+    } else if (effect == "breath-dual") {
+        request.size = 0x0C;
+        request.args = {kNoStore, kZeroLed, 0x02, 0x02, 0x00, 0x02};
+        AddColor(request.args, color1);
+        AddColor(request.args, color2);
+    } else if (effect == "breath-random") {
+        request.size = 0x06;
+        request.args = {kNoStore, kZeroLed, 0x02};
+    } else if (effect == "reactive") {
+        request.size = 0x09;
+        request.args = {kNoStore, kZeroLed, 0x05, 0x00, speed, 0x01};
+        AddColor(request.args, color1);
+    } else if (effect == "wave") {
+        // 0x28 is the normal wave speed. Lower values are faster.
+        uint8_t direction = static_cast<uint8_t>(settings.waveDirection);
+        request.size = 0x06;
+        request.args = {kNoStore, kZeroLed, 0x04, direction, 0x28};
+    } else if (effect == "starlight") {
+        request.size = 0x09;
+        request.args = {kNoStore, kZeroLed, 0x07, 0x00, speed, 0x01};
+        AddColor(request.args, color1);
+    } else {
+        request.size = 0x06;
+        request.args = {kNoStore, kZeroLed, 0x03};
+    }
+    return request;
+}
+
+// Only the Synapse app (Synapse 3 or the Synapse 4 app engine). The background services run all the time and do not
+// overwrite settings.
+bool SynapseRunning() {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    bool found = false;
+    PROCESSENTRY32W entry = {};
+    entry.dwSize = sizeof entry;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        bool synapse3 = _wcsicmp(entry.szExeFile, L"Razer Synapse 3.exe") == 0;
+        bool appEngine = _wcsicmp(entry.szExeFile, L"RazerAppEngine.exe") == 0;
+        if (synapse3 || appEngine) {
+            found = true;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return found;
+}
+
+std::string FormatBattery(bool present, int percent, bool charging) {
+    if (!present) {
+        return "asleep or off";
+    }
+    std::string text = std::to_string(percent) + "%";
+    if (charging) {
+        text += ", charging";
+    }
+    return text;
+}
+
+}  // namespace
+
+InputBridge::Action ParseAction(const std::string& text) {
+    InputBridge::Action action;
+    try {
+        if (text == "disabled") {
+            action.kind = InputBridge::kKindDisabled;
+        } else if (text.rfind("mouse:", 0) == 0) {
+            action.kind = InputBridge::kKindMouse;
+            action.codes.push_back(std::stoi(text.substr(6)));
+        } else if (text.rfind("keys:", 0) == 0) {
+            std::stringstream list(text.substr(5));
+            std::string code;
+            while (std::getline(list, code, ',')) {
+                action.codes.push_back(std::stoi(code));
+            }
+            action.kind = InputBridge::kKindKeys;
+        }
+    } catch (...) {
+        WriteLog("Cannot read the button action '" + text + "'. Default used.");
+        return InputBridge::Action();
+    }
+    return action;
+}
+
+Device::Device(SettingsStore& settings, TurretHid& hid, SpectrumEngine& spectrum, InputBridge& bridge)
+    : store_(settings), hid_(hid), spectrum_(spectrum), bridge_(bridge) {}
+
+Device::~Device() {
+    Stop();
+}
+
+void Device::Start() {
+    thread_ = std::thread(&Device::Run, this);
+}
+
+void Device::Stop() {
+    if (!thread_.joinable()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> guard(queueLock_);
+        stopping_ = true;
+    }
+    queueSignal_.notify_one();
+    thread_.join();
+}
+
+void Device::Post(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> guard(queueLock_);
+        queue_.push_back(std::move(task));
+    }
+    queueSignal_.notify_one();
+}
+
+DeviceView Device::View() {
+    std::lock_guard<std::mutex> guard(viewLock_);
+    return view_;
+}
+
+void Device::ClearSleepResult() {
+    std::lock_guard<std::mutex> guard(viewLock_);
+    view_.sleepResult.clear();
+}
+
+void Device::RequestLighting() {
+    Post([this] {
+        SetBrightness();
+        SetLighting();
+    });
+}
+
+void Device::RequestResync() {
+    Post([this] { SetLighting(); });
+}
+
+void Device::RequestSleepTimeouts() {
+    Post([this] {
+        Settings settings = store_.Get();
+        SetSleepTimeout(true, settings.keyboardTimeout);
+        bool keyboardOk = TurretHid::LastStatus() == TurretHid::kStatusSuccess;
+        SetSleepTimeout(false, settings.mouseTimeout);
+        bool mouseOk = TurretHid::LastStatus() == TurretHid::kStatusSuccess;
+
+        std::string result;
+        if (keyboardOk && mouseOk) {
+            result = "Saved to both devices.";
+        } else if (keyboardOk) {
+            result = "Saved to the keyboard. The mouse did not answer.";
+        } else if (mouseOk) {
+            result = "Saved to the mouse. The keyboard did not answer.";
+        } else {
+            result = "No device answered. It applies at the next connection.";
+        }
+        std::lock_guard<std::mutex> guard(viewLock_);
+        view_.sleepResult = result;
+    });
+}
+
+void Device::RequestDpi() {
+    Post([this] { SetMouseDpi(); });
+}
+
+void Device::RequestPollRate() {
+    Post([this] { SetMousePollRate(); });
+}
+
+void Device::RequestKeyboardMode() {
+    Post([this] { SetKeyboardMode(); });
+}
+
+void Device::RequestButtons() {
+    Post([this] {
+        SetButtonMappings();
+        SetKeyboardMode();
+    });
+}
+
+void Device::RequestAutoResyncTimer() {
+    Post([this] { UpdateAutoResyncTimer(); });
+}
+
+void Device::RequestReconnect() {
+    Post([this] {
+        hid_.Close();
+        UpdateStatus();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The thread and its timers.
+
+void Device::Run() {
+    // The remaps are software, so they apply at start even before the receiver answers.
+    SetButtonMappings();
+    if (hid_.Connect()) {
+        SetAllSettings();
+        StartSettleApply();
+    }
+    UpdateStatus();
+    UpdateAutoResyncTimer();
+
+    TimePoint now = Clock::now();
+    statusAt_ = now + std::chrono::seconds(60);
+    chargingAt_ = now + std::chrono::seconds(10);
+    brightnessKeysAt_ = now + std::chrono::milliseconds(150);
+
+    while (true) {
+        std::deque<std::function<void()>> tasks;
+        {
+            std::unique_lock<std::mutex> lock(queueLock_);
+            auto ready = [this] { return !queue_.empty() || stopping_; };
+            TimePoint next = NextDeadline();
+            if (next == TimePoint::max()) {
+                queueSignal_.wait(lock, ready);
+            } else {
+                queueSignal_.wait_until(lock, next, ready);
+            }
+            if (stopping_) {
+                break;
+            }
+            tasks.swap(queue_);
+        }
+        for (auto& task : tasks) {
+            task();
+        }
+        RunDueTimers();
+    }
+
+    // Exit: back to normal mode. Without the app, driver mode leaves no media keys.
+    spectrum_.Stop();
+    bridge_.enabled = false;
+    if (WantedKeyboardMode() == 0x03) {
+        hid_.Exchange(true, 0x00, 0x04, 0x02, {0x00, 0x00});
+    }
+    hid_.Close();
+}
+
+Device::TimePoint Device::NextDeadline() const {
+    TimePoint next = statusAt_;
+    for (TimePoint at : {chargingAt_, brightnessKeysAt_, warningAt_, recheckAt_, settleAt_, resyncAt_}) {
+        next = std::min(next, at);
+    }
+    return next;
+}
+
+void Device::RunDueTimers() {
+    TimePoint now = Clock::now();
+
+    if (now >= brightnessKeysAt_) {
+        brightnessKeysAt_ = now + std::chrono::milliseconds(150);
+        ApplyBrightnessKeys();
+    }
+    if (now >= warningAt_) {
+        // Each send takes about 50 ms, so one on or off step is about 300 ms.
+        warningAt_ = now + std::chrono::milliseconds(250);
+        MouseWarningStep();
+    }
+    if (now >= recheckAt_) {
+        recheckAt_ = now + std::chrono::seconds(1);
+        MouseRecheck();
+    }
+    if (now >= settleAt_) {
+        settleAt_ = TimePoint::max();
+        SetBrightness();
+        SetLighting();
+    }
+    if (now >= chargingAt_) {
+        chargingAt_ = now + std::chrono::seconds(10);
+        TestChargingChange();
+    }
+    if (now >= statusAt_) {
+        statusAt_ = now + std::chrono::seconds(60);
+        UpdateStatus();
+    }
+    if (now >= resyncAt_) {
+        int minutes = store_.Get().autoResyncMinutes;
+        resyncAt_ = now + std::chrono::minutes(std::max(1, minutes));
+        // Skip while both devices sleep: the commands fail, and they filled the log overnight.
+        bool bothAsleep = keyboardAwake_ == 0 && mouseAwake_ == 0;
+        if (!bothAsleep) {
+            SetLighting();
+        }
+    }
+}
+
+// Settle apply: brightness and lighting sent a second time, 5 seconds after a connect or a wake. A device can restore
+// its own stored settings shortly after it wakes, which overwrites the first send.
+void Device::StartSettleApply() {
+    settleAt_ = Clock::now() + std::chrono::seconds(5);
+}
+
+void Device::UpdateAutoResyncTimer() {
+    int minutes = store_.Get().autoResyncMinutes;
+    if (minutes > 0) {
+        resyncAt_ = Clock::now() + std::chrono::minutes(minutes);
+    } else {
+        resyncAt_ = TimePoint::max();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Commands.
+
+bool Device::Send(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t size,
+                  const std::vector<uint8_t>& args) {
+    if (hid_.Exchange(keyboard, commandClass, commandId, size, args)) {
+        return true;
+    }
+    char line[96];
+    std::snprintf(line, sizeof line, "Command %02X:%02X to %s failed, status 0x%02X", commandClass, commandId,
+                  keyboard ? "keyboard" : "mouse", TurretHid::LastStatus());
+    WriteLog(line);
+    return false;
+}
+
+// Lighting: Spectrum is drawn by the SpectrumEngine thread for both devices. Wave keeps the keyboard's built-in wave
+// and gives the mouse the drawn Spectrum. Every other effect is the devices' built-in effect, with the mouse colors
+// scaled to the brightness. The mouse is skipped while its low-battery warning blinks.
+void Device::SetLighting() {
+    Settings settings = store_.Get();
+    const std::string& effect = settings.effect;
+    bool engineKeyboard = effect == "spectrum";
+    bool engineMouse = (effect == "spectrum" || effect == "wave") && !mouseWarningActive_;
+
+    // Hand devices back from the engine first, so it cannot overwrite a built-in effect sent below.
+    if (!engineKeyboard) {
+        spectrum_.keyboardEnabled = false;
+    }
+    if (!engineMouse) {
+        spectrum_.mouseEnabled = false;
+    }
+    if (!engineKeyboard && !engineMouse) {
+        spectrum_.Stop();
+    }
+
+    if (!engineKeyboard) {
+        Request request = EffectRequest(settings, effect, true);
+        Send(true, 0x0F, 0x02, request.size, request.args);
+    }
+    if (!engineMouse && !mouseWarningActive_) {
+        Request request = EffectRequest(settings, effect, false);
+        Send(false, 0x0F, 0x02, request.size, request.args);
+    }
+
+    spectrum_.mouseScale = settings.brightness / 255.0;
+    spectrum_.cycleSeconds = std::max(1, settings.spectrumCycleSeconds);
+    spectrum_.keyboardEnabled = engineKeyboard;
+    spectrum_.mouseEnabled = engineMouse;
+    if (engineKeyboard || engineMouse) {
+        spectrum_.Start();
+    }
+}
+
+// Keyboard: the brightness setting. Mouse: always 100%, because its colors carry the brightness (it ignores the
+// brightness command in some states).
+void Device::SetBrightness() {
+    uint8_t brightness = static_cast<uint8_t>(std::clamp(store_.Get().brightness, 0, 255));
+    Send(true, 0x0F, 0x04, 0x03, {kVarStore, kZeroLed, brightness});
+    if (!mouseWarningActive_) {
+        Send(false, 0x0F, 0x04, 0x03, {kVarStore, kZeroLed, 0xFF});
+    }
+}
+
+// Sleep timeout: SET 0x07 0x03, 2 bytes, big-endian seconds. The device keeps it after a power cycle.
+void Device::SetSleepTimeout(bool keyboard, int seconds) {
+    seconds = std::clamp(seconds, 60, 65535);
+    uint8_t high = static_cast<uint8_t>((seconds >> 8) & 0xFF);
+    uint8_t low = static_cast<uint8_t>(seconds & 0xFF);
+    Send(keyboard, 0x07, 0x03, 0x02, {high, low});
+}
+
+void Device::SetAllSettings() {
+    if (!hid_.IsOpen()) {
+        return;
+    }
+    Settings settings = store_.Get();
+    SetSleepTimeout(true, settings.keyboardTimeout);
+    SetSleepTimeout(false, settings.mouseTimeout);
+    SetButtonMappings();
+    SetKeyboardMode();
+    SetMouseDpi();
+    SetMousePollRate();
+    SetBrightness();
+    SetLighting();
+}
+
+// Polling rate: SET 0x00 0x0E, size 2, [0x01, code]. The Turret uses the newer Razer code table (0x08 = 1000 Hz,
+// 0x10 = 500 Hz), not OpenRazer's 0x01/0x02. Tested 2026-10-17.
+void Device::SetMousePollRate() {
+    uint8_t code = 0x08;
+    if (store_.Get().mousePollRate == 500) {
+        code = 0x10;
+    }
+    Send(false, 0x00, 0x0E, 0x02, {0x01, code});
+}
+
+// Mouse DPI: SET 0x04 0x05, size 7, [VARSTORE, X high, X low, Y high, Y low, 0, 0], as in OpenRazer. X and Y get the
+// same value.
+void Device::SetMouseDpi() {
+    int dpi = std::clamp(store_.Get().mouseDpi, kMinDpi, kMaxDpi);
+    uint8_t high = static_cast<uint8_t>((dpi >> 8) & 0xFF);
+    uint8_t low = static_cast<uint8_t>(dpi & 0xFF);
+    Send(false, 0x04, 0x05, 0x07, {kVarStore, high, low, high, low, 0x00, 0x00});
+}
+
+// Keyboard device mode: SET 0x00 0x04 [mode, 0], GET 0x00 0x84. Mode 0x03 (driver mode) silences the Xbox key; the
+// InputBridge then makes the Fn media keys. The mouse top buttons' codes were recorded in driver mode, so a mapped top
+// button also needs driver mode.
+uint8_t Device::WantedKeyboardMode() {
+    Settings settings = store_.Get();
+    bool topMapped = settings.buttonTop1 != "default" || settings.buttonTop2 != "default";
+    if (settings.xboxKeyDisabled || topMapped) {
+        return 0x03;
+    }
+    return 0x00;
+}
+
+void Device::SetKeyboardMode() {
+    uint8_t mode = WantedKeyboardMode();
+    Send(true, 0x00, 0x04, 0x02, {mode, 0x00});
+    bridge_.enabled = mode == 0x03;
+}
+
+// Software remaps in the InputBridge: the four mouse buttons and the keyboard keys ("VK=action").
+void Device::SetButtonMappings() {
+    Settings settings = store_.Get();
+    const std::string* buttons[4] = {&settings.buttonSide1, &settings.buttonSide2, &settings.buttonTop1,
+                                     &settings.buttonTop2};
+    for (int index = 0; index < 4; index++) {
+        bridge_.SetButtonAction(index, ParseAction(*buttons[index]));
+    }
+
+    bridge_.ClearKeyRemaps();
+    for (const std::string& remap : settings.keyRemaps) {
+        size_t equals = remap.find('=');
+        if (equals == std::string::npos) {
+            continue;
+        }
+        try {
+            int fromKey = std::stoi(remap.substr(0, equals));
+            bridge_.AddKeyRemap(fromKey, ParseAction(remap.substr(equals + 1)));
+        } catch (...) {
+            WriteLog("Cannot read the key remap '" + remap + "'. Skipped.");
+        }
+    }
+}
+
+// Puts the keyboard back in driver mode if something (Synapse, a reconnect) switched it to normal.
+void Device::TestKeyboardMode() {
+    std::vector<uint8_t> reply;
+    if (!hid_.Exchange(true, 0x00, 0x84, 0x02, {}, &reply)) {
+        return;
+    }
+    uint8_t wanted = WantedKeyboardMode();
+    if (reply[0] != wanted) {
+        char line[80];
+        std::snprintf(line, sizeof line, "Keyboard mode was 0x%02X, wanted 0x%02X. Set again.", reply[0], wanted);
+        WriteLog(line);
+        SetKeyboardMode();
+    }
+}
+
+// Fn+F11 / Fn+F12: brightness down / up in steps of 5 percentage points.
+void Device::ApplyBrightnessKeys() {
+    int steps = bridge_.TakeBrightnessSteps();
+    if (steps == 0) {
+        return;
+    }
+    store_.Change([steps](Settings& settings) {
+        int percent = static_cast<int>(std::lround(settings.brightness * 100.0 / 255.0));
+        percent = std::clamp(percent + 5 * steps, 0, 100);
+        settings.brightness = static_cast<int>(std::lround(percent * 255.0 / 100.0));
+    });
+    SetBrightness();
+    SetLighting();
+}
+
+// Battery: GET 0x07 0x80, level 0-255 in argument 1. Charging: GET 0x07 0x84, argument 1.
+Device::Battery Device::GetBattery(bool keyboard) {
+    Battery battery;
+    std::vector<uint8_t> reply;
+    if (!hid_.Exchange(keyboard, 0x07, 0x80, 0x02, {}, &reply)) {
+        return battery;
+    }
+    battery.present = true;
+    battery.percent = static_cast<int>(std::lround(reply[1] * 100.0 / 255.0));
+
+    std::vector<uint8_t> chargeReply;
+    if (hid_.Exchange(keyboard, 0x07, 0x84, 0x02, {}, &chargeReply)) {
+        battery.charging = chargeReply[1] == 1;
+    }
+    return battery;
+}
+
+void Device::SetTexts(const std::string& keyboard, const std::string& mouse) {
+    std::lock_guard<std::mutex> guard(viewLock_);
+    view_.keyboardText = keyboard;
+    view_.mouseText = mouse;
+}
+
+void Device::ShowStatus(BatteryIcon keyboard, BatteryIcon mouse) {
+    if (onIcons) {
+        onIcons(keyboard, mouse);
+    }
+}
+
+// Alert level: 0 = none, 1 = warning shown, 2 = danger shown. Each level alerts one time per discharge.
+void Device::UpdateLowBatteryAlert(const char* label, const Battery& battery, int& alertLevel) {
+    if (!battery.present) {
+        return;
+    }
+    int level = 0;
+    if (battery.percent <= kDangerPercent) {
+        level = 2;
+    } else if (battery.percent <= kWarningPercent) {
+        level = 1;
+    }
+    if (battery.charging) {
+        level = 0;
+    }
+
+    if (level > alertLevel && onBalloon) {
+        onBalloon(std::string(label) + " battery is low: " + std::to_string(battery.percent) + "%.", level);
+    }
+
+    // Reset after a charge, with a 5% margin so the alert does not repeat at the edge.
+    if (battery.percent > kWarningPercent + 5 || battery.charging) {
+        alertLevel = 0;
+    } else if (level > alertLevel) {
+        alertLevel = level;
+    }
+}
+
+void Device::UpdateStatus() {
+    if (SynapseRunning()) {
+        if (!synapseWarned_ && onBalloon) {
+            onBalloon("Synapse is running. It overwrites the lighting and the sleep timeout.", 1);
+        }
+        synapseWarned_ = true;
+    } else {
+        synapseWarned_ = false;
+    }
+
+    BatteryIcon missing;
+    missing.status = BatteryIcon::kMissing;
+
+    // Reconnect after the receiver was unplugged. A new connection gets all settings again.
+    if (!hid_.IsOpen()) {
+        if (!hid_.Connect()) {
+            SetTexts("receiver not found", "receiver not found");
+            ShowStatus(missing, missing);
+            return;
+        }
+        SetAllSettings();
+        StartSettleApply();
+    }
+
+    Battery keyboardBattery = GetBattery(true);
+
+    // Receiver lost: close the handle. The next status check reconnects.
+    if (!keyboardBattery.present && TurretHid::LastStatus() == TurretHid::kStatusTransportError) {
+        WriteLog("Receiver lost.");
+        hid_.Close();
+        SetTexts("receiver lost, retrying", "receiver lost, retrying");
+        ShowStatus(missing, missing);
+        return;
+    }
+    Battery mouseBattery = GetBattery(false);
+
+    bool keyboardAwake = keyboardBattery.present;
+    bool mouseAwake = mouseBattery.present;
+
+    // A device that wakes up starts its effect from its own point, so it is out of phase. A wake gets ALL settings:
+    // after a PC restart the commands sent at start fail (devices asleep).
+    bool keyboardWoke = keyboardAwake_ == 0 && keyboardAwake;
+    bool mouseWoke = mouseAwake_ == 0 && mouseAwake;
+    if (keyboardWoke || mouseWoke) {
+        WriteLog("A device woke up. Applying all settings.");
+        SetAllSettings();
+        StartSettleApply();
+    }
+
+    // The Spectrum thread stops sending to a device that sleeps (10 failed sends per second otherwise). The wake
+    // above runs SetLighting, which turns it back on.
+    if (!keyboardAwake) {
+        spectrum_.keyboardEnabled = false;
+    }
+    if (!mouseAwake) {
+        spectrum_.mouseEnabled = false;
+    }
+
+    // A device that starts or stops charging gets brightness and lighting again.
+    int keyboardCharging = (keyboardAwake && keyboardBattery.charging) ? 1 : 0;
+    int mouseCharging = (mouseAwake && mouseBattery.charging) ? 1 : 0;
+    bool keyboardChargeChanged = keyboardCharging_ >= 0 && keyboardCharging_ != keyboardCharging;
+    bool mouseChargeChanged = mouseCharging_ >= 0 && mouseCharging_ != mouseCharging;
+    if (keyboardChargeChanged || mouseChargeChanged) {
+        WriteLog("Charging state changed. Applying brightness and lighting.");
+        SetBrightness();
+        SetLighting();
+    }
+    keyboardCharging_ = keyboardCharging;
+    mouseCharging_ = mouseCharging;
+
+    // Keyboard mode check, once a minute while the keyboard answers.
+    if (keyboardAwake) {
+        TestKeyboardMode();
+    }
+
+    // Mouse low-battery blink: on at 5% or less, awake, not charging. Off otherwise (an asleep mouse cannot blink;
+    // the blink starts again when it wakes still low).
+    bool mouseLow = mouseAwake && !mouseBattery.charging && mouseBattery.percent <= kDangerPercent;
+    if (mouseLow) {
+        StartMouseWarning();
+    } else {
+        StopMouseWarning();
+    }
+
+    keyboardAwake_ = keyboardAwake ? 1 : 0;
+    mouseAwake_ = mouseAwake ? 1 : 0;
+    SetTexts(FormatBattery(keyboardBattery.present, keyboardBattery.percent, keyboardBattery.charging),
+             FormatBattery(mouseBattery.present, mouseBattery.percent, mouseBattery.charging));
+
+    UpdateLowBatteryAlert("Keyboard", keyboardBattery, keyboardAlertLevel_);
+    UpdateLowBatteryAlert("Mouse", mouseBattery, mouseAlertLevel_);
+
+    auto to_icon = [](const Battery& battery) {
+        BatteryIcon icon;
+        icon.status = BatteryIcon::kAsleep;
+        if (battery.present) {
+            icon.status = battery.charging ? BatteryIcon::kCharging : BatteryIcon::kOk;
+            icon.percent = battery.percent;
+        }
+        return icon;
+    };
+    ShowStatus(to_icon(keyboardBattery), to_icon(mouseBattery));
+}
+
+// Charging check every 10 seconds: reads only the charging state (07 84) of both devices, and runs the full status
+// update at once when it changed. Tested 2026-10-14: a 10-second read does NOT keep the devices awake.
+void Device::TestChargingChange() {
+    if (!hid_.IsOpen()) {
+        return;
+    }
+    bool changed = false;
+    for (bool keyboard : {true, false}) {
+        std::vector<uint8_t> reply;
+        if (!hid_.Exchange(keyboard, 0x07, 0x84, 0x02, {}, &reply)) {
+            // Asleep or off: the minute check handles wakes.
+            continue;
+        }
+        int chargingNow = reply[1] == 1 ? 1 : 0;
+        int chargingBefore = keyboard ? keyboardCharging_ : mouseCharging_;
+        if (chargingBefore >= 0 && chargingBefore != chargingNow) {
+            changed = true;
+        }
+    }
+    if (changed) {
+        UpdateStatus();
+    }
+}
+
+// Mouse low-battery warning: at 5% or less, awake and not charging, the mouse blinks full red at 75% brightness:
+// static red, then static black (effect "none" left the mouse red). The firmware has no blink effect.
+void Device::MouseWarningStep() {
+    Rgb color;
+    if (!mouseWarningOn_) {
+        color.red = 0xFF;
+    }
+    std::vector<uint8_t> args = {kNoStore, kZeroLed, 0x01, 0x00, 0x00, 0x01};
+    AddColor(args, color);
+
+    // A failed step means the mouse dropped off, which it does for a moment every time its cable is plugged in. Pause
+    // the blink at once and check every second until it answers.
+    if (!hid_.Exchange(false, 0x0F, 0x02, 0x09, args)) {
+        warningAt_ = TimePoint::max();
+        mouseWarningPaused_ = true;
+        mouseRecheckCount_ = 0;
+        recheckAt_ = Clock::now() + std::chrono::seconds(1);
+        WriteLog("Mouse stopped answering during the blink. Blink paused, checking every second.");
+        return;
+    }
+    mouseWarningOn_ = !mouseWarningOn_;
+}
+
+// Runs every second while the blink is paused. When the mouse answers, the full status check decides. After 30 s
+// without an answer, the blink ends.
+void Device::MouseRecheck() {
+    mouseRecheckCount_++;
+    std::vector<uint8_t> reply;
+    if (!hid_.Exchange(false, 0x07, 0x84, 0x02, {}, &reply)) {
+        if (mouseRecheckCount_ >= 30) {
+            WriteLog("Mouse did not answer for 30 s. Blink ended.");
+            StopMouseWarning();
+        }
+        return;
+    }
+    recheckAt_ = TimePoint::max();
+    UpdateStatus();
+}
+
+void Device::StartMouseWarning() {
+    if (mouseWarningActive_) {
+        // Still low after a pause: resume the blink.
+        if (mouseWarningPaused_) {
+            mouseWarningPaused_ = false;
+            warningAt_ = Clock::now();
+            WriteLog("Mouse still low and not charging. Blink resumed.");
+        }
+        return;
+    }
+    WriteLog("Mouse battery low. Low-battery blink started.");
+    // Take the mouse away from the Spectrum thread, so it cannot cover the blink.
+    spectrum_.mouseEnabled = false;
+    mouseWarningActive_ = true;
+    mouseWarningOn_ = false;
+    Send(false, 0x0F, 0x04, 0x03, {kVarStore, kZeroLed, kMouseWarningBrightness});
+    warningAt_ = Clock::now();
+}
+
+void Device::StopMouseWarning() {
+    if (!mouseWarningActive_) {
+        return;
+    }
+    WriteLog("Low-battery blink stopped. Restoring the mouse lighting.");
+    warningAt_ = TimePoint::max();
+    recheckAt_ = TimePoint::max();
+    mouseWarningPaused_ = false;
+    mouseWarningActive_ = false;
+    SetBrightness();
+    SetLighting();
+}
