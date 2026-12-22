@@ -6,7 +6,16 @@ It shows both batteries in a widget on the taskbar. It also controls the lightin
 
 ![The taskbar widget](docs/images/widget-taskbar.png)
 
+## Privacy
+
+Turret Control makes no internet connections at all. It has no tracking, no telemetry, no update check and no accounts. It talks only to the Turret's USB receiver and to Windows on your own PC.
+
+You can check this: the exe links no network library (no `ws2_32`, `winhttp` or `wininet`), and the source has no network code. Only the build downloads its two libraries, SDL and Dear ImGui, from GitHub when you build it yourself.
+
+The diagnostic log is off by default. When you turn it on, it stays on your PC.
+
 ## Features
+
 
 - **Taskbar widget:** the keyboard and the mouse, each with its battery percentage and a bar that drains. The widget sits left of the tray.
   - The number turns orange at 15% and red at 5%. While a device charges, the number and the bar are green (you can turn this off).
