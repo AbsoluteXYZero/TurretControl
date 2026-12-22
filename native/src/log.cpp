@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shlobj.h>
 
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -23,7 +24,19 @@ fs::path AppDataFolder() {
     return folder;
 }
 
+// [ZeroLabs] 2026-12-21 8:50 PM - added: the log is off unless the user turns it on
+namespace {
+std::atomic<bool> g_loggingEnabled{false};
+}
+
+void SetLoggingEnabled(bool enabled) {
+    g_loggingEnabled = enabled;
+}
+
 void WriteLog(const std::string& message) {
+    if (!g_loggingEnabled) {
+        return;
+    }
     static std::mutex lock;
     std::lock_guard<std::mutex> guard(lock);
 

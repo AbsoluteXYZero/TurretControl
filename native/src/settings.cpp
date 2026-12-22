@@ -218,6 +218,8 @@ void Settings::Load() {
     int_of("WidgetBarThickness", widgetBarThickness);
     bool_of("WidgetGlyphColor", widgetGlyphColor);
     bool_of("ChargingGreen", chargingGreen);
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log
+    bool_of("Logging", loggingEnabled);
     text_of("ButtonSide1", buttonSide1);
     text_of("ButtonSide2", buttonSide2);
     text_of("ButtonTop1", buttonTop1);
@@ -261,6 +263,8 @@ void Settings::Save() const {
     int_line("WidgetGlyphThickness", widgetGlyphThickness);
     int_line("WidgetBarThickness", widgetBarThickness);
     out << "    \"WidgetGlyphColor\":  " << (widgetGlyphColor ? "true" : "false") << ",\n";
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log
+    out << "    \"Logging\":  " << (loggingEnabled ? "true" : "false") << ",\n";
     out << "    \"ChargingGreen\":  " << (chargingGreen ? "true" : "false") << ",\n";
     text_line("ButtonSide1", buttonSide1, true);
     text_line("ButtonSide2", buttonSide2, true);
@@ -284,6 +288,8 @@ void Settings::Save() const {
 void SettingsStore::Load() {
     std::lock_guard<std::mutex> guard(lock_);
     settings_.Load();
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log follows its setting
+    SetLoggingEnabled(settings_.loggingEnabled);
     version_++;
 }
 
@@ -294,7 +300,18 @@ Settings SettingsStore::Get() const {
 
 void SettingsStore::Change(const std::function<void(Settings&)>& edit) {
     std::lock_guard<std::mutex> guard(lock_);
+    bool loggedBefore = settings_.loggingEnabled;
     edit(settings_);
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log follows its setting
+    if (settings_.loggingEnabled != loggedBefore) {
+        if (!settings_.loggingEnabled) {
+            WriteLog("Logging turned off.");
+        }
+        SetLoggingEnabled(settings_.loggingEnabled);
+        if (settings_.loggingEnabled) {
+            WriteLog("Logging turned on.");
+        }
+    }
     if (!readOnly) {
         settings_.Save();
     }

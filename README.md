@@ -20,6 +20,7 @@ It shows both batteries in a widget on the taskbar. It also controls the lightin
 - **Sleep timeouts:** set in minutes, for each device. Synapse limits these to 15 minutes; this app does not.
 - **Button mapping:** give the four extra mouse buttons and any keyboard key (except Fn and the Xbox key) a new job: a key, a key combination, a mouse button, a media key, or nothing.
 - **Start with Windows**, from the settings window.
+- **Diagnostic log**, off by default, to help find and fix problems. It never records your keys.
 
 ## Screenshots
 
@@ -49,7 +50,9 @@ If Synapse runs at the same time, it can change the lighting back. Close Synapse
 
 The exe is not signed. The first time you run it, Windows SmartScreen may show "Windows protected your PC". Select **More info**, then **Run anyway**.
 
-The app keeps its settings and a log in `%APPDATA%\TurretControl` (`settings.json` and `log.txt`).
+The app keeps its settings in `%APPDATA%\TurretControl\settings.json`.
+
+**Diagnostic log:** off by default. Turn it on in the settings window (**General > Diagnostic log**) only to help find a problem. It then writes `log.txt` in the same folder. The log holds only the app's own events, such as connections, device wakes, failed commands and settings sent. It never records the keys you type or the mouse movements.
 
 ## How it behaves
 

@@ -32,6 +32,8 @@ struct Settings {
     // [ZeroLabs] 2026-12-20 11:09 PM - edited: default bar thickness and charging color
     int widgetBarThickness = 70;
     bool widgetGlyphColor = false;      // the glyph takes its number's color
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log, off by default
+    bool loggingEnabled = false;
     bool chargingGreen = true;          // green while charging, for the widget and the tray icons
     // Mouse button remaps: 'default' | 'disabled' | 'mouse:N' | 'keys:VK,VK,...' (modifiers first).
     std::string buttonSide1 = "default";

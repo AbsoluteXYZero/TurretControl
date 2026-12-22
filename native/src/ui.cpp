@@ -917,11 +917,35 @@ ImVec2 MainWindow::DrawBody() {
             SetStartWithWindows(startWithWindows_);
         }
     }
-
+    // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log switch and its note
+    // On the same row as Start with Windows: a row of its own made the window too tall for a 4K screen with some
+    // effects selected.
+    ImGui::SameLine(0.0f, 40.0f * scale_);
+    if (ImGui::Checkbox("Diagnostic log", &ui_.loggingEnabled)) {
+        bool on = ui_.loggingEnabled;
+        store_->Change([on](Settings& settings) { settings.loggingEnabled = on; });
+    }
     // The right edge of the content so far: the credit line is placed by it, not by the window's current width,
-    // so the window can also get narrower.
+    // so the window can also get narrower. Measured before the note, which is scaled to fit inside it: measured
+    // after, the note widened the window instead (1283 px instead of 1074 at 225%).
     ImGuiWindow* body = ImGui::GetCurrentWindow();
     float contentRight = body->DC.CursorMaxPos.x - body->Pos.x;
+
+    // One line, scaled down to fit the content width if needed (never wrapped or cut).
+    SkipLabel();
+    const char* note = "The log holds only the app's own events, to find and fix problems. It never records your keys.";
+    ImGui::PushFont(smallFont_);
+    float noteWidth = ImGui::CalcTextSize(note).x;
+    float room = contentRight - ImGui::GetCursorPosX();
+    bool shrink = room > 0.0f && noteWidth > room;
+    if (shrink) {
+        ImGui::SetWindowFontScale(room / noteWidth);
+    }
+    ImGui::TextDisabled("%s", note);
+    if (shrink) {
+        ImGui::SetWindowFontScale(1.0f);
+    }
+    ImGui::PopFont();
 
     // The credit line at the bottom right, in the muted text color.
     ImGui::Dummy(ImVec2(0, 2.0f * scale_));
