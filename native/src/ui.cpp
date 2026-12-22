@@ -931,10 +931,11 @@ ImVec2 MainWindow::DrawBody() {
     ImGuiWindow* body = ImGui::GetCurrentWindow();
     float contentRight = body->DC.CursorMaxPos.x - body->Pos.x;
 
-    // One line, scaled down to fit the content width if needed (never wrapped or cut).
-    SkipLabel();
-    const char* note = "The log holds only the app's own events, to find and fix problems. It never records your keys.";
-    ImGui::PushFont(smallFont_);
+    // One line in the body font, from the section's left edge (the small font scaled to fit was too small to
+    // read). Scaled down only if it still does not fit; never wrapped or cut.
+    ImGui::SetCursorPosX(style.WindowPadding.x);
+    const char* note = "The log holds only the app's own events, to help fix problems. It never records your keys.";
+    ImGui::PushFont(bodyFont_);
     float noteWidth = ImGui::CalcTextSize(note).x;
     float room = contentRight - ImGui::GetCursorPosX();
     bool shrink = room > 0.0f && noteWidth > room;
