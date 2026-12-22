@@ -92,6 +92,9 @@ private:
     Battery GetBattery(bool keyboard);
     void UpdateStatus();
     void TestChargingChange();
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: fast wake detection
+    void ProbeWake();
+    void MarkAsleep(bool keyboard);
     void MouseWarningStep();
     void MouseRecheck();
     void StartMouseWarning();
@@ -124,6 +127,10 @@ private:
     TimePoint recheckAt_ = TimePoint::max();
     TimePoint settleAt_ = TimePoint::max();
     TimePoint resyncAt_ = TimePoint::max();
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: fast wake detection
+    TimePoint wakeProbeAt_ = TimePoint::max();
+    TimePoint lastWakeProbe_ = {};
+    uint64_t probedInputTick_ = 0;
 
     // Awake and charging: -1 = not read yet, 0 = no, 1 = yes.
     int keyboardAwake_ = -1;

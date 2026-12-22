@@ -244,6 +244,10 @@ LRESULT InputBridge::OnKey(int code, WPARAM wParam, LPARAM lParam) {
     const KBDLLHOOKSTRUCT* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
     int vk = static_cast<int>(key->vkCode);
     bool injected = (key->flags & LLKHF_INJECTED) != 0;
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: last real input, for fast wake detection
+    if (!injected) {
+        lastInputTick_.store(GetTickCount64(), std::memory_order_relaxed);
+    }
     bool keyDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
 
     if (enabled && !injected) {
@@ -290,6 +294,14 @@ LRESULT InputBridge::OnKey(int code, WPARAM wParam, LPARAM lParam) {
 // Side buttons: XBUTTON1 (mouseData high word 1) = side 2, XBUTTON2 (2) = side 1. A mapped or disabled button is
 // swallowed; Default passes it through.
 LRESULT InputBridge::OnMouse(int code, WPARAM wParam, LPARAM lParam) {
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: last real input, for fast wake detection
+    // One relaxed store per event: cheap enough for a 1000 Hz mouse, so the cursor never waits on it.
+    if (code >= 0) {
+        const MSLLHOOKSTRUCT* event = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        if ((event->flags & LLMHF_INJECTED) == 0) {
+            lastInputTick_.store(GetTickCount64(), std::memory_order_relaxed);
+        }
+    }
     bool xMessage = wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP;
     if (code >= 0 && xMessage) {
         const MSLLHOOKSTRUCT* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);

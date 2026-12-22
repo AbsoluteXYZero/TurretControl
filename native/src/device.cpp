@@ -310,6 +310,7 @@ void Device::Run() {
     statusAt_ = now + std::chrono::seconds(60);
     chargingAt_ = now + std::chrono::seconds(10);
     brightnessKeysAt_ = now + std::chrono::milliseconds(150);
+    wakeProbeAt_ = now + std::chrono::seconds(1);
 
     while (true) {
         std::deque<std::function<void()>> tasks;
@@ -344,7 +345,7 @@ void Device::Run() {
 
 Device::TimePoint Device::NextDeadline() const {
     TimePoint next = statusAt_;
-    for (TimePoint at : {chargingAt_, brightnessKeysAt_, warningAt_, recheckAt_, settleAt_, resyncAt_}) {
+    for (TimePoint at : {chargingAt_, brightnessKeysAt_, warningAt_, recheckAt_, settleAt_, resyncAt_, wakeProbeAt_}) {
         next = std::min(next, at);
     }
     return next;
@@ -370,6 +371,11 @@ void Device::RunDueTimers() {
         settleAt_ = TimePoint::max();
         SetBrightness();
         SetLighting();
+    }
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: fast wake detection
+    if (now >= wakeProbeAt_) {
+        wakeProbeAt_ = now + std::chrono::seconds(1);
+        ProbeWake();
     }
     if (now >= chargingAt_) {
         chargingAt_ = now + std::chrono::seconds(10);
@@ -753,7 +759,14 @@ void Device::TestChargingChange() {
     for (bool keyboard : {true, false}) {
         std::vector<uint8_t> reply;
         if (!hid_.Exchange(keyboard, 0x07, 0x84, 0x02, {}, &reply)) {
-            // Asleep or off: the minute check handles wakes.
+            // [ZeroLabs] 2026-12-21 8:45 PM - edited: a device that stops answering is marked asleep here
+            // Asleep or off. Marked within 10 s instead of at the minute check, so input after it counts as a wake
+            // (ProbeWake). Only a failed (0x03) or timed-out (0x04) reply means the device is gone; a transport
+            // error is the receiver (the minute check handles it), and a busy reply is a moment of traffic.
+            int status = TurretHid::LastStatus();
+            if (status == 0x03 || status == 0x04) {
+                MarkAsleep(keyboard);
+            }
             continue;
         }
         int chargingNow = reply[1] == 1 ? 1 : 0;
@@ -764,6 +777,46 @@ void Device::TestChargingChange() {
     }
     if (changed) {
         UpdateStatus();
+    }
+}
+
+// [ZeroLabs] 2026-12-21 8:45 PM - added: fast wake detection
+// A sleeping device wakes on input, starts its own effect, and is then out of step with the other one. Before, the app
+// saw the wake only at the next minute check. Now any new key or mouse input while a device sleeps runs that check at
+// once, at most every 3 s, so the effects are back in step in about a second. Input from another keyboard or mouse
+// also triggers it; the cost is one failed battery read.
+void Device::ProbeWake() {
+    bool someoneAsleep = keyboardAwake_ == 0 || mouseAwake_ == 0;
+    if (!someoneAsleep || !hid_.IsOpen()) {
+        return;
+    }
+    uint64_t inputTick = bridge_.LastInputTick();
+    if (inputTick == 0 || inputTick == probedInputTick_) {
+        return;
+    }
+    TimePoint now = Clock::now();
+    if (now - lastWakeProbe_ < std::chrono::seconds(3)) {
+        return;
+    }
+    probedInputTick_ = inputTick;
+    lastWakeProbe_ = now;
+
+    bool keyboardAnswers = keyboardAwake_ == 0 && hid_.Exchange(true, 0x07, 0x80, 0x02, {});
+    bool mouseAnswers = mouseAwake_ == 0 && hid_.Exchange(false, 0x07, 0x80, 0x02, {});
+    if (keyboardAnswers || mouseAnswers) {
+        // The full check applies all settings to a woken device.
+        UpdateStatus();
+        statusAt_ = Clock::now() + std::chrono::seconds(60);
+    }
+}
+
+void Device::MarkAsleep(bool keyboard) {
+    if (keyboard) {
+        keyboardAwake_ = 0;
+        spectrum_.keyboardEnabled = false;
+    } else {
+        mouseAwake_ = 0;
+        spectrum_.mouseEnabled = false;
     }
 }
 

@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <set>
@@ -42,6 +43,11 @@ public:
 
     static int NormalizeKey(int vk);
 
+    // [ZeroLabs] 2026-12-21 8:45 PM - added: last real input, for fast wake detection
+    // GetTickCount64 of the last key or mouse event that a person made (any keyboard or mouse: the hooks do not say
+    // which device). The device thread uses it to check a sleeping Turret device at once.
+    uint64_t LastInputTick() const { return lastInputTick_.load(std::memory_order_relaxed); }
+
 private:
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK KeyHook(int code, WPARAM wParam, LPARAM lParam);
@@ -73,6 +79,7 @@ private:
     std::set<int> swallowedKeys_;
     std::atomic<bool> fnDown_{false};
     std::atomic<int> pendingBrightnessSteps_{0};
+    std::atomic<uint64_t> lastInputTick_{0};
 
     std::thread thread_;
     DWORD threadId_ = 0;
