@@ -64,6 +64,7 @@ Some things work differently from Synapse. Most of them come from how the Turret
 
 **Lighting**
 - **Effects drift apart:** the keyboard and the mouse each run their own effect timer, so an animated effect slowly gets out of step. The app sends the effect again on the **Sync** timer (every 5 minutes by default) to line them up. **Resync now** does it at once.
+- **After a device wakes up:** the device that slept starts its effect on its own, so the two devices are out of step, and with Spectrum cycling the woken device does not follow the app's colors. This lasts until the app's next battery check sees the wake, up to 60 seconds. Then the app sends the effect to both devices again, and they are in step. **Resync now** fixes it at once.
 - **Spectrum cycling is drawn by the app:** the app sends about 10 colors per second to both devices, so the colors match. This uses a very small amount of CPU. The keyboard fades between colors, so it can look slightly behind the mouse. A slower **Spectrum speed** makes this harder to see.
 - **Mouse brightness:** the mouse sometimes ignores its brightness command, so the app dims the mouse by sending darker colors instead. **Breathing, random colors** cannot be dimmed this way, so on the mouse it always shows at full brightness.
 - **Low battery blink:** at 5% or less, if the mouse is not charging, it blinks red. This replaces the lighting effect until you charge the mouse.
