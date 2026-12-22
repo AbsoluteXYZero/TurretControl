@@ -51,6 +51,34 @@ The exe is not signed. The first time you run it, Windows SmartScreen may show "
 
 The app keeps its settings and a log in `%APPDATA%\TurretControl` (`settings.json` and `log.txt`).
 
+## How it behaves
+
+Some things work differently from Synapse. Most of them come from how the Turret reports its state.
+
+**Timing**
+- **Battery levels:** the app reads both batteries once every 60 seconds. A percentage can be up to a minute old.
+- **Charging:** the app checks for a charge cable every 10 seconds. The green charging color can take up to 10 seconds to show or go away.
+- **Wake-up:** a device that sleeps shows `--` in the widget. When it wakes, the widget can take up to 60 seconds to show its percentage again. When the app sees the wake, it sends all settings to that device, and it sends the brightness and the lighting again 5 seconds later.
+- **Receiver unplugged:** the widget shows `?`. After you plug the receiver in again, the app can take up to 60 seconds to reconnect. Then it sends all settings again. The tray menu item **Reconnect and apply all settings** does it at once.
+- **Taskbar room:** the widget checks the free space on the taskbar every 2 seconds, so it can take a moment to move or shrink after you open a new app.
+
+**Lighting**
+- **Effects drift apart:** the keyboard and the mouse each run their own effect timer, so an animated effect slowly gets out of step. The app sends the effect again on the **Sync** timer (every 5 minutes by default) to line them up. **Resync now** does it at once.
+- **Spectrum cycling is drawn by the app:** the app sends about 10 colors per second to both devices, so the colors match. This uses a very small amount of CPU. The keyboard fades between colors, so it can look slightly behind the mouse. A slower **Spectrum speed** makes this harder to see.
+- **Mouse brightness:** the mouse sometimes ignores its brightness command, so the app dims the mouse by sending darker colors instead. **Breathing, random colors** cannot be dimmed this way, so on the mouse it always shows at full brightness.
+- **Low battery blink:** at 5% or less, if the mouse is not charging, it blinks red. This replaces the lighting effect until you charge the mouse.
+
+**Keyboard**
+- **Xbox key:** to turn the Xbox key off, the app puts the keyboard in Razer's "driver mode". It checks this mode once a minute and sets it again if something changed it, for example Synapse or a reconnect. So after a reconnect, the Xbox key can work again for up to a minute.
+- **When you exit the app:** the keyboard goes back to normal mode. The Xbox key works again, and the Fn media keys work without the app.
+- **Fn keys in driver mode:** the app sends the media keys printed on F1, F2, F3, F5, F6 and F7 (mute, volume down, volume up, previous, play/pause, next). Fn+F11 and Fn+F12 change the brightness. Fn+F9 (macro recording) and Fn+F10 (gaming mode) do nothing.
+- **Mapped top mouse buttons:** the two top buttons on the mouse can be mapped only while the keyboard is in driver mode, so mapping one of them also turns the Xbox key off.
+
+**Other**
+- **Synapse:** if Synapse runs, it changes the lighting and the sleep timeouts back. The app shows a warning when it sees Synapse.
+- **Settings take effect at once:** most changes are sent right away. The sleep timeouts are sent only when you press **Apply**.
+- **Asleep devices:** a device that sleeps cannot receive commands. Changes you make while it sleeps reach it when it wakes.
+
 ## Build from source
 
 You need the [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload. Its CMake and Ninja are used. The build downloads [SDL 3](https://github.com/libsdl-org/SDL) and [Dear ImGui](https://github.com/ocornut/imgui) by itself.
