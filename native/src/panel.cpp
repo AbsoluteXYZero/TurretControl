@@ -456,7 +456,8 @@ ImVec2 MainWindow::DrawPanel() {
     float keyboardWidth = kKeyboardUnits * KeyUnit();
     float hintWidth = ImGui::CalcTextSize(keyboardHint).x;
     float contentWidth = std::max({mouseWidth, keyboardWidth, hintWidth});
-    float contentBottom = panel->DC.CursorMaxPos.y - panel->Pos.y;
+    // [ZeroLabs] 2026-12-23 3:24 PM - edited: full content height, also while scrolled
+    float contentBottom = panel->DC.CursorMaxPos.y - panel->Pos.y + ImGui::GetScrollY();
     return ImVec2(style.WindowPadding.x * 2.0f + contentWidth, contentBottom + style.WindowPadding.y);
 }
 

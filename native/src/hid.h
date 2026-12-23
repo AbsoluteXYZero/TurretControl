@@ -33,6 +33,13 @@ public:
 
 private:
     bool Open(const std::wstring& path);
+    // [ZeroLabs] 2026-12-23 2:29 PM - added: log each change in a device's reply status
+    bool ExchangeOnce(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t size,
+                      const std::vector<uint8_t>& args, std::vector<uint8_t>* reply);
+    void NoteStatus(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t status);
+    std::mutex noteLock_;
+    uint8_t keyboardStatus_ = 0;                 // 0 = no reply seen yet
+    uint8_t mouseStatus_ = 0;
     uint8_t NextTransactionId(bool keyboard);
 
     mutable std::mutex lock_;

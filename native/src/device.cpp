@@ -9,6 +9,8 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <future>
+#include <memory>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -225,8 +227,6 @@ DeviceView Device::View() {
 }
 
 void Device::ClearSleepResult() {
-    std::lock_guard<std::mutex> guard(viewLock_);
-    view_.sleepResult.clear();
 }
 
 void Device::RequestLighting() {
@@ -247,19 +247,16 @@ void Device::RequestSleepTimeouts() {
         bool keyboardOk = TurretHid::LastStatus() == TurretHid::kStatusSuccess;
         SetSleepTimeout(false, settings.mouseTimeout);
         bool mouseOk = TurretHid::LastStatus() == TurretHid::kStatusSuccess;
+        // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+        keyboardLong_ = false;
+        mouseLong_ = false;
 
-        std::string result;
-        if (keyboardOk && mouseOk) {
-            result = "Saved to both devices.";
-        } else if (keyboardOk) {
-            result = "Saved to the keyboard. The mouse did not answer.";
-        } else if (mouseOk) {
-            result = "Saved to the mouse. The keyboard did not answer.";
-        } else {
-            result = "No device answered. It applies at the next connection.";
-        }
+        // [ZeroLabs] 2026-12-23 3:40 PM - edited: a result per device, for the check marks beside the timeouts
+        // A device that did not answer gets the saved value at its next wake (SetAllSettings).
         std::lock_guard<std::mutex> guard(viewLock_);
-        view_.sleepResult = result;
+        view_.sleepResultId++;
+        view_.keyboardSleepSaved = keyboardOk;
+        view_.mouseSleepSaved = mouseOk;
     });
 }
 
@@ -311,6 +308,7 @@ void Device::Run() {
     chargingAt_ = now + std::chrono::seconds(10);
     brightnessKeysAt_ = now + std::chrono::milliseconds(150);
     wakeProbeAt_ = now + std::chrono::seconds(1);
+    keepAwakeAt_ = now + std::chrono::seconds(5);
 
     while (true) {
         std::deque<std::function<void()>> tasks;
@@ -334,6 +332,10 @@ void Device::Run() {
         RunDueTimers();
     }
 
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    // Exit: the user's timeouts go back first, or the devices would keep the long timeout without the app.
+    RestoreUserTimeouts();
+
     // Exit: back to normal mode. Without the app, driver mode leaves no media keys.
     spectrum_.Stop();
     bridge_.enabled = false;
@@ -345,7 +347,7 @@ void Device::Run() {
 
 Device::TimePoint Device::NextDeadline() const {
     TimePoint next = statusAt_;
-    for (TimePoint at : {chargingAt_, brightnessKeysAt_, warningAt_, recheckAt_, settleAt_, resyncAt_, wakeProbeAt_}) {
+    for (TimePoint at : {chargingAt_, brightnessKeysAt_, warningAt_, recheckAt_, settleAt_, resyncAt_, wakeProbeAt_, keepAwakeAt_}) {
         next = std::min(next, at);
     }
     return next;
@@ -376,6 +378,11 @@ void Device::RunDueTimers() {
     if (now >= wakeProbeAt_) {
         wakeProbeAt_ = now + std::chrono::seconds(1);
         ProbeWake();
+    }
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    if (now >= keepAwakeAt_) {
+        keepAwakeAt_ = now + std::chrono::seconds(5);
+        ManageKeepAwake();
     }
     if (now >= chargingAt_) {
         chargingAt_ = now + std::chrono::seconds(10);
@@ -486,9 +493,15 @@ void Device::SetAllSettings() {
     if (!hid_.IsOpen()) {
         return;
     }
+    // [ZeroLabs] 2026-12-23 2:29 PM - added: log each burst of settings
+    WriteLog("Sending all settings (sleep timeouts, buttons, keyboard mode, DPI, polling rate, brightness, lighting).");
     Settings settings = store_.Get();
     SetSleepTimeout(true, settings.keyboardTimeout);
     SetSleepTimeout(false, settings.mouseTimeout);
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    // The user's timeouts were just sent; ManageKeepAwake raises them again within 5 s if there is input.
+    keyboardLong_ = false;
+    mouseLong_ = false;
     SetButtonMappings();
     SetKeyboardMode();
     SetMouseDpi();
@@ -612,6 +625,12 @@ void Device::SetTexts(const std::string& keyboard, const std::string& mouse) {
 }
 
 void Device::ShowStatus(BatteryIcon keyboard, BatteryIcon mouse) {
+    // [ZeroLabs] 2026-12-23 4:14 PM - added: battery states for the colors in the Battery section
+    {
+        std::lock_guard<std::mutex> guard(viewLock_);
+        view_.keyboardIcon = keyboard;
+        view_.mouseIcon = mouse;
+    }
     if (onIcons) {
         onIcons(keyboard, mouse);
     }
@@ -688,7 +707,9 @@ void Device::UpdateStatus() {
     bool keyboardWoke = keyboardAwake_ == 0 && keyboardAwake;
     bool mouseWoke = mouseAwake_ == 0 && mouseAwake;
     if (keyboardWoke || mouseWoke) {
-        WriteLog("A device woke up. Applying all settings.");
+        // [ZeroLabs] 2026-12-23 2:29 PM - edited: names the device that woke
+        std::string woke = keyboardWoke && mouseWoke ? "Both devices" : (keyboardWoke ? "The keyboard" : "The mouse");
+        WriteLog(woke + " woke up. Applying all settings.");
         SetAllSettings();
         StartSettleApply();
     }
@@ -803,6 +824,12 @@ void Device::ProbeWake() {
 
     bool keyboardAnswers = keyboardAwake_ == 0 && hid_.Exchange(true, 0x07, 0x80, 0x02, {});
     bool mouseAnswers = mouseAwake_ == 0 && hid_.Exchange(false, 0x07, 0x80, 0x02, {});
+    // [ZeroLabs] 2026-12-23 2:44 PM - edited: log only a wake check that finds a device awake
+    // A "still asleep" line every 3 s while the mouse is in use filled the log.
+    if (keyboardAnswers || mouseAnswers) {
+        std::string found = keyboardAnswers && mouseAnswers ? "both devices" : (keyboardAnswers ? "the keyboard" : "the mouse");
+        WriteLog("Wake check after input: " + found + " answers.");
+    }
     if (keyboardAnswers || mouseAnswers) {
         // The full check applies all settings to a woken device.
         UpdateStatus();
@@ -811,6 +838,11 @@ void Device::ProbeWake() {
 }
 
 void Device::MarkAsleep(bool keyboard) {
+    // [ZeroLabs] 2026-12-23 2:29 PM - added: log the sleep
+    int& awake = keyboard ? keyboardAwake_ : mouseAwake_;
+    if (awake != 0) {
+        WriteLog(std::string(keyboard ? "Keyboard" : "Mouse") + " stopped answering: marked asleep.");
+    }
     if (keyboard) {
         keyboardAwake_ = 0;
         spectrum_.keyboardEnabled = false;
@@ -818,6 +850,90 @@ void Device::MarkAsleep(bool keyboard) {
         mouseAwake_ = 0;
         spectrum_.mouseEnabled = false;
     }
+}
+
+// [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+// Each device counts its sleep time only from its OWN input. Tested 2026-12-23: battery and charging reads, lighting
+// commands, and sending the sleep timeout again (the same value or a changed one) do not restart that count. So the
+// keyboard slept while the mouse was in use, and the other way round. Instead, while any key or mouse input came
+// within a device's own timeout, that device gets the longest timeout (65520 s, 1092 min). Once the input is older
+// than its own timeout, its own timeout goes back. A device measures from its last input, not from when the value
+// was set, so it then sleeps at once: both sleep their own timeout after the last input from either one. Input from
+// another keyboard or mouse also counts (the hooks do not say which device sent it).
+namespace {
+constexpr int kLongTimeout = 65520;
+}
+
+void Device::ManageKeepAwake() {
+    if (!hid_.IsOpen()) {
+        return;
+    }
+    Settings settings = store_.Get();
+    if (!settings.keepBothAwake) {
+        RestoreUserTimeouts();
+        return;
+    }
+    uint64_t lastInput = bridge_.LastInputTick();
+    uint64_t idleSeconds = lastInput == 0 ? UINT64_MAX : (GetTickCount64() - lastInput) / 1000;
+
+    struct Target {
+        bool keyboard;
+        int awake;
+        int userSeconds;
+        bool& isLong;
+    };
+    Target targets[] = {
+        {true, keyboardAwake_, settings.keyboardTimeout, keyboardLong_},
+        {false, mouseAwake_, settings.mouseTimeout, mouseLong_},
+    };
+    for (Target& target : targets) {
+        // A device already set to the longest time needs nothing.
+        if (target.userSeconds >= kLongTimeout) {
+            continue;
+        }
+        bool inUse = idleSeconds < static_cast<uint64_t>(target.userSeconds);
+        const char* name = target.keyboard ? "Keyboard" : "Mouse";
+        if (inUse && !target.isLong && target.awake == 1) {
+            SetSleepTimeout(target.keyboard, kLongTimeout);
+            if (TurretHid::LastStatus() == TurretHid::kStatusSuccess) {
+                target.isLong = true;
+                WriteLog(std::string(name) + ": kept awake (sleep timeout raised while there is input).");
+            }
+        }
+        if (!inUse && target.isLong) {
+            SetSleepTimeout(target.keyboard, target.userSeconds);
+            if (TurretHid::LastStatus() == TurretHid::kStatusSuccess) {
+                target.isLong = false;
+                WriteLog(std::string(name) + ": no input for its sleep timeout, own timeout set back (it sleeps now).");
+            }
+        }
+    }
+}
+
+void Device::RestoreUserTimeouts() {
+    if (!keyboardLong_ && !mouseLong_) {
+        return;
+    }
+    Settings settings = store_.Get();
+    if (keyboardLong_) {
+        SetSleepTimeout(true, settings.keyboardTimeout);
+        keyboardLong_ = false;
+    }
+    if (mouseLong_) {
+        SetSleepTimeout(false, settings.mouseTimeout);
+        mouseLong_ = false;
+    }
+    WriteLog("Own sleep timeouts set back.");
+}
+
+void Device::RestoreTimeoutsNow() {
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> finished = done->get_future();
+    Post([this, done] {
+        RestoreUserTimeouts();
+        done->set_value();
+    });
+    finished.wait_for(std::chrono::seconds(2));
 }
 
 // Mouse low-battery warning: at 5% or less, awake and not charging, the mouse blinks full red at 75% brightness:

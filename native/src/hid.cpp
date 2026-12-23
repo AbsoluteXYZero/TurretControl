@@ -2,6 +2,8 @@
 #include "hid.h"
 #include "log.h"
 
+#include <cstdio>
+
 #include <hidsdi.h>
 #include <hidpi.h>
 
@@ -132,8 +134,51 @@ uint8_t TurretHid::NextTransactionId(bool keyboard) {
     return mouseTx_;
 }
 
+// [ZeroLabs] 2026-12-23 2:29 PM - added: log each change in a device's reply status
+// A keyboard that typed normally but timed out on every command (all 16 keyboard IDs, 2026-12-23) left no trace: the
+// log recorded only failed sends. Each change of a device's reply status is now logged, with the command that showed
+// it, so the log shows when a device stopped answering and what the app sent just before.
 bool TurretHid::Exchange(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t size,
                          const std::vector<uint8_t>& args, std::vector<uint8_t>* reply) {
+    bool ok = ExchangeOnce(keyboard, commandClass, commandId, size, args, reply);
+    NoteStatus(keyboard, commandClass, commandId, g_lastStatus);
+    return ok;
+}
+
+namespace {
+const char* StatusName(uint8_t status) {
+    switch (status) {
+        case 0x01: return "busy";
+        case 0x02: return "ok";
+        case 0x03: return "failed";
+        case 0x04: return "timeout";
+        case 0x05: return "not supported";
+        case 0xFE: return "receiver error";
+        case 0xFF: return "reply to another request";
+        default: return "unknown";
+    }
+}
+}  // namespace
+
+void TurretHid::NoteStatus(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t status) {
+    // Busy and mismatched replies are moments of traffic, not a device state.
+    if (status == kStatusBusy || status == kStatusNoMatch) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(noteLock_);
+    uint8_t& last = keyboard ? keyboardStatus_ : mouseStatus_;
+    if (status == last) {
+        return;
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "%s replies: %s -> %s (0x%02X), command %02X:%02X.", keyboard ? "Keyboard" : "Mouse",
+                  last == 0 ? "first" : StatusName(last), StatusName(status), status, commandClass, commandId);
+    WriteLog(line);
+    last = status;
+}
+
+bool TurretHid::ExchangeOnce(bool keyboard, uint8_t commandClass, uint8_t commandId, uint8_t size,
+                             const std::vector<uint8_t>& args, std::vector<uint8_t>* reply) {
     std::lock_guard<std::mutex> guard(lock_);
     g_lastStatus = kStatusTransportError;
     if (handle_ == INVALID_HANDLE_VALUE) {

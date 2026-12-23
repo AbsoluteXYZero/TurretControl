@@ -75,6 +75,9 @@ private:
     void DrawWidgetDialog(float listWidth);
     bool PercentSlider(const char* label, const char* id, int& percent, int lowest, int highest, float width);
     void Section(const char* title);
+    void SleepMark(bool keyboard, int resultId, bool saved);
+    // [ZeroLabs] 2026-12-23 4:02 PM - added: the taskbar widget's device glyphs in the Battery section
+    void DrawBatteryRow(const DeviceView& view);
     void RowLabel(const char* text);
     void SkipLabel();
     bool Combo(const char* id, int& index, const std::vector<std::string>& items, float width);
@@ -102,6 +105,10 @@ private:
     float mainHeight_ = 0.0f;
     float panelWidth_ = 0.0f;
     float panelHeight_ = 0.0f;
+    // [ZeroLabs] 2026-12-23 3:24 PM - added: window limited to the screen, content scrolls
+    // The largest client area that fits the screen's usable area (0 = not known yet). Set by FitWindowToBody.
+    float maxClientWidth_ = 0.0f;
+    float maxClientHeight_ = 0.0f;
     int menuKey_ = 0;                       // the key whose action menu is open
     // Key recording: -1 none, 0-3 a mouse button, 1000 + VK a keyboard key. The recording dialog shows the key or
     // combination pressed (pendingAction_), and saves it only when the user confirms.
@@ -139,9 +146,14 @@ private:
     Uint64 widgetSizeAt_ = 0;
     Uint64 colorAt_ = 0;
 
-    // Sleep timeouts: sent only on Apply.
+    // [ZeroLabs] 2026-12-23 3:40 PM - edited: sleep timeouts sent a moment after the last change (no Apply button)
     int keyboardMinutes_ = 60;
     int mouseMinutes_ = 60;
+    Uint64 sleepAt_ = 0;
+    // The check mark (or "asleep") beside each timeout: the result it shows, and when it appeared.
+    int seenSleepResultId_ = 0;
+    Uint64 sleepMarkAt_ = 0;
+    bool sleepMarkFor_[2] = {};               // which rows changed in the send being shown
 
     bool startWithWindows_ = false;
     float labelColumn_ = 0.0f;

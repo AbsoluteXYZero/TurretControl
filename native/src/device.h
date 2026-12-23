@@ -27,7 +27,14 @@ struct BatteryIcon {
 struct DeviceView {
     std::string keyboardText = "unknown";
     std::string mouseText = "unknown";
-    std::string sleepResult;
+    // [ZeroLabs] 2026-12-23 4:14 PM - added: battery states for the colors in the Battery section
+    BatteryIcon keyboardIcon;
+    BatteryIcon mouseIcon;
+    // [ZeroLabs] 2026-12-23 3:40 PM - edited: a result per device, for the check marks beside the timeouts
+    // sleepResultId counts the sends; each Saved flag says whether that device answered the last one.
+    int sleepResultId = 0;
+    bool keyboardSleepSaved = false;
+    bool mouseSleepSaved = false;
 };
 
 // Action text, as saved in the settings: 'default', 'disabled', 'mouse:N', 'keys:VK,VK,...'.
@@ -49,6 +56,9 @@ public:
     void RequestLighting();                 // brightness and lighting
     void RequestResync();                   // lighting only (effect, colors, speeds; the tray menu's resync)
     void RequestSleepTimeouts();            // with a result line for the window
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    // Puts the user's sleep timeouts back before the PC sleeps. Waits up to 2 s for the device thread.
+    void RestoreTimeoutsNow();
     void RequestDpi();
     void RequestPollRate();
     void RequestKeyboardMode();
@@ -81,6 +91,9 @@ private:
     void SetLighting();
     void SetBrightness();
     void SetSleepTimeout(bool keyboard, int seconds);
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    void ManageKeepAwake();
+    void RestoreUserTimeouts();
     void SetAllSettings();
     void SetMousePollRate();
     void SetMouseDpi();
@@ -129,6 +142,11 @@ private:
     TimePoint resyncAt_ = TimePoint::max();
     // [ZeroLabs] 2026-12-21 8:45 PM - added: fast wake detection
     TimePoint wakeProbeAt_ = TimePoint::max();
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    // True while that device holds the long timeout (as far as the app knows).
+    TimePoint keepAwakeAt_ = TimePoint::max();
+    bool keyboardLong_ = false;
+    bool mouseLong_ = false;
     TimePoint lastWakeProbe_ = {};
     uint64_t probedInputTick_ = 0;
 

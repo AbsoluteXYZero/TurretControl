@@ -220,6 +220,8 @@ void Settings::Load() {
     bool_of("ChargingGreen", chargingGreen);
     // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log
     bool_of("Logging", loggingEnabled);
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    bool_of("KeepBothAwake", keepBothAwake);
     text_of("ButtonSide1", buttonSide1);
     text_of("ButtonSide2", buttonSide2);
     text_of("ButtonTop1", buttonTop1);
@@ -264,6 +266,8 @@ void Settings::Save() const {
     int_line("WidgetBarThickness", widgetBarThickness);
     out << "    \"WidgetGlyphColor\":  " << (widgetGlyphColor ? "true" : "false") << ",\n";
     // [ZeroLabs] 2026-12-21 8:50 PM - added: diagnostic log
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: keep both awake
+    out << "    \"KeepBothAwake\":  " << (keepBothAwake ? "true" : "false") << ",\n";
     out << "    \"Logging\":  " << (loggingEnabled ? "true" : "false") << ",\n";
     out << "    \"ChargingGreen\":  " << (chargingGreen ? "true" : "false") << ",\n";
     text_line("ButtonSide1", buttonSide1, true);

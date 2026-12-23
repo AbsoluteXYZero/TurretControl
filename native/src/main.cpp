@@ -60,6 +60,9 @@ int RunScreenshotTest(MainWindow& window, SettingsStore& store, const std::strin
     }
     window.fakeView.keyboardText = "62%";
     window.fakeView.mouseText = "38%, charging";
+    // [ZeroLabs] 2026-12-23 4:14 PM - added: battery states for the Battery section colors
+    window.fakeView.keyboardIcon = {BatteryIcon::kOk, 62};
+    window.fakeView.mouseIcon = {BatteryIcon::kCharging, 38};
     window.Show();
 
     for (int frame = 0; frame < 12; frame++) {
@@ -253,6 +256,8 @@ int main(int, char**) {
     tray.onResync = [&device] { device.RequestResync(); };
     tray.onReconnect = [&device] { device.RequestReconnect(); };
     tray.onExit = [&running] { running = false; };
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: sleep timeouts back before the PC sleeps
+    tray.onSuspend = [&device] { device.RestoreTimeoutsNow(); };
     window.SetDevice(&device);
     // [ZeroLabs] 2026-12-20 10:51 PM - added: taskbar widget
     widget.onClick = [&tray] { tray.RequestToggle(); };

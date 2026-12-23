@@ -31,6 +31,8 @@ public:
     std::function<void()> onToggle;
     std::function<void()> onResync;
     std::function<void()> onReconnect;
+    // [ZeroLabs] 2026-12-23 2:42 PM - added: runs before the PC sleeps
+    std::function<void()> onSuspend;
     std::function<void()> onExit;
 
     // A battery icon as a bitmap file (a test of the drawing, no tray needed).

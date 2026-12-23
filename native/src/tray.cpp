@@ -629,6 +629,13 @@ LRESULT CALLBACK Tray::WindowProc(HWND window, UINT message, WPARAM wParam, LPAR
             }
             return 0;
         }
+        // [ZeroLabs] 2026-12-23 2:42 PM - added: the user's sleep timeouts go back before the PC sleeps
+        if (message == WM_POWERBROADCAST && wParam == PBT_APMSUSPEND) {
+            if (tray->onSuspend) {
+                tray->onSuspend();
+            }
+            return TRUE;
+        }
         if (message == WM_SETTINGCHANGE || message == WM_DPICHANGED) {
             // The taskbar theme or the icon size can change.
             tray->RefreshIcons();

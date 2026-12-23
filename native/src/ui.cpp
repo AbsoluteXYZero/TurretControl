@@ -16,7 +16,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <string>
 
 namespace {
 
@@ -28,6 +30,10 @@ constexpr float kSmallSize = 13.0f;      // the key labels in the keyboard pictu
 // Debounce times, as in the PowerShell window.
 constexpr Uint64 kBrightnessDelay = 300;
 constexpr Uint64 kDpiDelay = 400;
+// [ZeroLabs] 2026-12-23 3:40 PM - added: sleep timeouts sent after the last change; check mark times
+constexpr Uint64 kSleepDelay = 700;
+constexpr Uint64 kMarkSavedMs = 1500;
+constexpr Uint64 kMarkAsleepMs = 3000;
 constexpr Uint64 kColorDelay = 250;
 constexpr Uint64 kWidgetSizeDelay = 300;
 
@@ -269,7 +275,6 @@ void MainWindow::Show() {
     if (device_) {
         device_->ClearSleepResult();
     }
-    fakeView.sleepResult.clear();
     framesSinceShow_ = 0;
     // The window opens with the panel in.
     panelOpen_ = false;
@@ -363,6 +368,27 @@ void MainWindow::RunDebounces() {
             settings.widgetBarThickness = bar;
         });
     }
+    // [ZeroLabs] 2026-12-23 3:40 PM - added: sleep timeouts sent a moment after the last change
+    if (sleepAt_ != 0 && now >= sleepAt_) {
+        sleepAt_ = 0;
+        // 1092 minutes is 65520 seconds, inside the 65535 limit.
+        int keyboardSeconds = keyboardMinutes_ * 60;
+        int mouseSeconds = mouseMinutes_ * 60;
+        Settings before = store_->Get();
+        sleepMarkFor_[0] = before.keyboardTimeout != keyboardSeconds;
+        sleepMarkFor_[1] = before.mouseTimeout != mouseSeconds;
+        store_->Change([keyboardSeconds, mouseSeconds](Settings& settings) {
+            settings.keyboardTimeout = keyboardSeconds;
+            settings.mouseTimeout = mouseSeconds;
+        });
+        if (device_) {
+            device_->RequestSleepTimeouts();
+        } else {
+            fakeView.sleepResultId++;
+            fakeView.keyboardSleepSaved = true;
+            fakeView.mouseSleepSaved = true;
+        }
+    }
     if (colorAt_ != 0 && now >= colorAt_) {
         colorAt_ = 0;
         std::string hex1 = ColorToHex(color1_);
@@ -419,6 +445,42 @@ ImVec2 MainWindow::BuildFrame() {
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
                              ImGuiWindowFlags_NoScrollWithMouse;
     ImGuiWindowFlags panelFlags = flags | ImGuiWindowFlags_NoBringToFrontOnFocus;
+
+    // [ZeroLabs] 2026-12-23 3:24 PM - added: window limited to the screen, content scrolls
+    // On a small or high-scale screen (1080p at 125% and up, 1366x768) the window was taller than the screen and its
+    // bottom was cut off. FitWindowToBody now limits the window to the screen; a body or panel taller than that, or
+    // a panel wider than the room left, scrolls (scroll bar and mouse wheel). The sizes are measured from the full
+    // content (scroll offset added back), so scrolling cannot shrink the window.
+    float maxHeight = maxClientHeight_ > 0.0f ? maxClientHeight_ : display.y;
+    float maxWidth = maxClientWidth_ > 0.0f ? maxClientWidth_ : 1.0e9f;
+    bool bodyScrolls = mainHeight_ > maxHeight + 0.5f;
+    bool panelScrollsDown = panelHeight_ > maxHeight + 0.5f;
+    bool panelScrollsAcross = panelOpen_ && mainWidth_ + panelWidth_ > maxWidth + 0.5f;
+    auto scrolling = [](ImGuiWindowFlags base, bool down, bool across) {
+        ImGuiWindowFlags result = base;
+        if (down || across) {
+            result &= ~(ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        }
+        if (down) {
+            result |= ImGuiWindowFlags_AlwaysVerticalScrollbar;
+        }
+        if (across) {
+            result |= ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_AlwaysHorizontalScrollbar;
+        }
+        return result;
+    };
+    flags = scrolling(flags, bodyScrolls, false);
+    panelFlags = scrolling(panelFlags, panelScrollsDown, panelScrollsAcross);
+    // The scroll bars take room of their own, so the window gets wider (or taller) by their size.
+    float scrollbar = ImGui::GetStyle().ScrollbarSize;
+    if (bodyScrolls) {
+        bodyWidth = mainWidth_ + scrollbar;
+    }
+    if (panelScrollsAcross) {
+        panelWidth = std::max(0.0f, maxWidth - bodyWidth);
+    } else if (panelScrollsDown) {
+        panelWidth = panelWidth_ + scrollbar;
+    }
     ImGui::PushFont(bodyFont_);
 
     ImGui::SetNextWindowPos(ImVec2(bodyWidth - panelWidth * (1.0f - eased), 0));
@@ -428,6 +490,10 @@ ImVec2 MainWindow::BuildFrame() {
     ImGui::End();
     panelWidth_ = panel.x;
     panelHeight_ = panel.y;
+    // [ZeroLabs] 2026-12-23 3:24 PM - added: a horizontal scroll bar takes height of its own
+    if (panelScrollsAcross) {
+        panelHeight_ += scrollbar;
+    }
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(bodyWidth, display.y));
@@ -451,7 +517,10 @@ ImVec2 MainWindow::BuildFrame() {
     SDL_RenderClear(renderer_);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
 
-    float width = mainWidth_ + panelWidth_ * eased;
+    // [ZeroLabs] 2026-12-23 3:24 PM - edited: scroll bars counted in the size
+    float shownMain = mainWidth_ + (bodyScrolls ? scrollbar : 0.0f);
+    float shownPanel = panelWidth_ + (panelScrollsDown ? scrollbar : 0.0f);
+    float width = shownMain + shownPanel * eased;
     float height = mainHeight_ + std::max(0.0f, panelHeight_ - mainHeight_) * eased;
     return ImVec2(width, height);
 }
@@ -477,6 +546,26 @@ void MainWindow::Frame() {
 void MainWindow::FitWindowToBody(float width, float height) {
     int wantedWidth = int(std::ceil(width));
     int wantedHeight = int(std::ceil(height));
+    // [ZeroLabs] 2026-12-23 3:24 PM - added: window limited to the screen's usable area (the title bar and borders included)
+    SDL_Rect usableArea;
+    int borderTop = 0;
+    int borderLeft = 0;
+    int borderBottom = 0;
+    int borderRight = 0;
+    if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_), &usableArea)) {
+        SDL_GetWindowBordersSize(window_, &borderTop, &borderLeft, &borderBottom, &borderRight);
+        maxClientWidth_ = float(usableArea.w - borderLeft - borderRight);
+        maxClientHeight_ = float(usableArea.h - borderTop - borderBottom);
+        // The screenshot test can pretend to have a smaller screen.
+        if (const char* testHeight = std::getenv("TURRET_SHOTS_MAX_HEIGHT")) {
+            maxClientHeight_ = std::min(maxClientHeight_, float(std::atoi(testHeight)));
+        }
+        if (const char* testWidth = std::getenv("TURRET_SHOTS_MAX_WIDTH")) {
+            maxClientWidth_ = std::min(maxClientWidth_, float(std::atoi(testWidth)));
+        }
+        wantedWidth = std::min(wantedWidth, int(maxClientWidth_));
+        wantedHeight = std::min(wantedHeight, int(maxClientHeight_));
+    }
     int currentWidth = 0;
     int currentHeight = 0;
     SDL_GetWindowSize(window_, &currentWidth, &currentHeight);
@@ -525,7 +614,9 @@ bool MainWindow::SavePicture(const std::string& path) {
 // A section: its title in the accent green, and a thin rule under it across the body.
 void MainWindow::Section(const char* title) {
     if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1.0f) {
-        ImGui::Dummy(ImVec2(0, 6.0f * scale_));
+        // [ZeroLabs] 2026-12-23 2:42 PM - edited: 6 -> 2, room for the Keep both awake row
+        // The window must fit a 4K screen at 225% with the tallest effect layout (two color rows).
+        ImGui::Dummy(ImVec2(0, 2.0f * scale_));
     }
     ImGui::PushFont(headingFont_);
     ImGui::PushStyleColor(ImGuiCol_Text, kGreen);
@@ -749,17 +840,9 @@ ImVec2 MainWindow::DrawBody() {
                            (ImGui::GetFrameHeight() + style.ItemInnerSpacing.x) * 2.0f;
 
     // Battery
+    // [ZeroLabs] 2026-12-23 4:02 PM - edited: the widget's glyphs beside each battery
     Section("Battery");
-    RowLabel("Keyboard");
-    ImGui::TextUnformatted(view.keyboardText.c_str());
-    RowLabel("Mouse");
-    ImGui::TextUnformatted(view.mouseText.c_str());
-    // [ZeroLabs] 2026-12-20 10:56 PM - added: opens the taskbar widget dialog
-    RowLabel("Taskbar");
-    if (ImGui::Button("Widget settings")) {
-        openWidgetDialog_ = true;
-    }
-    DrawWidgetDialog(listWidth);
+    DrawBatteryRow(view);
 
     // Lighting
     Section("Lighting");
@@ -847,8 +930,9 @@ ImVec2 MainWindow::DrawBody() {
     }
 
     // Keyboard: disable the Xbox key (keyboard driver mode, Fn media keys by the app).
-    Section("Keyboard");
-    SkipLabel();
+    // [ZeroLabs] 2026-12-23 3:40 PM - edited: Keyboard and Mouse sections merged into Devices
+    Section("Devices");
+    RowLabel("Keyboard");
     bool xboxDisabled = ui_.xboxKeyDisabled;
     if (ImGui::Checkbox("Disable the Xbox key (Fn media keys keep working)", &xboxDisabled)) {
         store_->Change([xboxDisabled](Settings& settings) { settings.xboxKeyDisabled = xboxDisabled; });
@@ -858,8 +942,6 @@ ImVec2 MainWindow::DrawBody() {
         }
     }
 
-    // Mouse
-    Section("Mouse");
     RowLabel("DPI");
     ImGui::SetNextItemWidth(numberBoxWidth);
     if (ImGui::InputInt("##dpi", &dpi_, 50, 100)) {
@@ -880,37 +962,43 @@ ImVec2 MainWindow::DrawBody() {
     Section("Sleep timeout (minutes)");
     RowLabel("Keyboard");
     ImGui::SetNextItemWidth(numberBoxWidth);
+    // [ZeroLabs] 2026-12-23 3:40 PM - edited: no Apply button; a check mark shows the save, Keep both awake beside the keyboard row
     if (ImGui::InputInt("##keyboardMinutes", &keyboardMinutes_, 1, 10)) {
         keyboardMinutes_ = std::clamp(keyboardMinutes_, 1, kMaxTimeoutMinutes);
+        sleepAt_ = SDL_GetTicks() + kSleepDelay;
+    }
+    if (view.sleepResultId != seenSleepResultId_) {
+        seenSleepResultId_ = view.sleepResultId;
+        sleepMarkAt_ = SDL_GetTicks();
+    }
+    SleepMark(true, view.sleepResultId, view.keyboardSleepSaved);
+    // [ZeroLabs] 2026-12-23 3:49 PM - edited: lined up with the Diagnostic log checkbox in General
+    // Same x: the label column, the Start with Windows checkbox, then the same 40 px gap.
+    const ImGuiStyle& checkStyle = ImGui::GetStyle();
+    float startCheckWidth = ImGui::GetFrameHeight() + checkStyle.ItemInnerSpacing.x +
+                            ImGui::CalcTextSize("Start with Windows").x;
+    float alignedX = labelColumn_ + startCheckWidth + 40.0f * scale_;
+    ImGui::SameLine(std::max(alignedX, ImGui::GetCursorPosX() + 12.0f * scale_));
+    if (ImGui::Checkbox("Keep both awake while either is in use", &ui_.keepBothAwake)) {
+        bool on = ui_.keepBothAwake;
+        store_->Change([on](Settings& settings) { settings.keepBothAwake = on; });
     }
     RowLabel("Mouse");
     ImGui::SetNextItemWidth(numberBoxWidth);
     if (ImGui::InputInt("##mouseMinutes", &mouseMinutes_, 1, 10)) {
         mouseMinutes_ = std::clamp(mouseMinutes_, 1, kMaxTimeoutMinutes);
+        sleepAt_ = SDL_GetTicks() + kSleepDelay;
     }
-    SkipLabel();
-    if (ImGui::Button("Apply")) {
-        // 1092 minutes is 65520 seconds, inside the 65535 limit.
-        int keyboardSeconds = keyboardMinutes_ * 60;
-        int mouseSeconds = mouseMinutes_ * 60;
-        store_->Change([keyboardSeconds, mouseSeconds](Settings& settings) {
-            settings.keyboardTimeout = keyboardSeconds;
-            settings.mouseTimeout = mouseSeconds;
-        });
-        if (device_) {
-            device_->RequestSleepTimeouts();
-        } else {
-            fakeView.sleepResult = "Saved to both devices.";
-        }
-    }
-    if (!view.sleepResult.empty()) {
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(view.sleepResult.c_str());
-    }
+    SleepMark(false, view.sleepResultId, view.mouseSleepSaved);
 
     // General
+    // [ZeroLabs] 2026-12-23 3:40 PM - edited: the widget settings button moved here from Battery
     Section("General");
+    RowLabel("Taskbar");
+    if (ImGui::Button("Widget settings")) {
+        openWidgetDialog_ = true;
+    }
+    DrawWidgetDialog(listWidth);
     SkipLabel();
     if (ImGui::Checkbox("Start with Windows", &startWithWindows_)) {
         if (!store_->readOnly) {
@@ -929,37 +1017,46 @@ ImVec2 MainWindow::DrawBody() {
     // so the window can also get narrower. Measured before the note, which is scaled to fit inside it: measured
     // after, the note widened the window instead (1283 px instead of 1074 at 225%).
     ImGuiWindow* body = ImGui::GetCurrentWindow();
-    float contentRight = body->DC.CursorMaxPos.x - body->Pos.x;
+    float contentRight = body->DC.CursorMaxPos.x - body->Pos.x + ImGui::GetScrollX();
 
     // One line in the body font, from the section's left edge (the small font scaled to fit was too small to
     // read). Scaled down only if it still does not fit; never wrapped or cut.
     ImGui::SetCursorPosX(style.WindowPadding.x);
-    // [ZeroLabs] 2026-12-21 8:53 PM - edited: while the log is on, the note gives its location
-    const char* note = "The log holds only the app's own events, to help fix problems. It never records your keys.";
+    // [ZeroLabs] 2026-12-23 4:20 PM - edited: while the log is on, its path and where else to open it, on two lines
+    std::vector<const char*> noteLines = {
+        "The log holds only the app's own events, to help fix problems. It never records your keys."};
     if (ui_.loggingEnabled) {
-        note = "Writing to %APPDATA%\\TurretControl\\log.txt. The tray menu has Open log folder.";
+        // The menu belongs to the widget while it shows, and to the tray icons when the widget is off.
+        const char* menuLine = ui_.taskbarWidget ? "Also accessible from the taskbar widget context menu."
+                                                 : "Also accessible from the tray icon context menu.";
+        noteLines = {"Log written to: %APPDATA%\\TurretControl\\log.txt", menuLine};
     }
     ImGui::PushFont(bodyFont_);
-    float noteWidth = ImGui::CalcTextSize(note).x;
-    float room = contentRight - ImGui::GetCursorPosX();
-    bool shrink = room > 0.0f && noteWidth > room;
-    if (shrink) {
-        ImGui::SetWindowFontScale(room / noteWidth);
-    }
-    ImGui::TextDisabled("%s", note);
-    if (shrink) {
-        ImGui::SetWindowFontScale(1.0f);
+    float noteLeft = ImGui::GetCursorPosX();
+    for (const char* noteLine : noteLines) {
+        ImGui::SetCursorPosX(noteLeft);
+        float noteWidth = ImGui::CalcTextSize(noteLine).x;
+        float room = contentRight - noteLeft;
+        bool shrink = room > 0.0f && noteWidth > room;
+        if (shrink) {
+            ImGui::SetWindowFontScale(room / noteWidth);
+        }
+        ImGui::TextDisabled("%s", noteLine);
+        if (shrink) {
+            ImGui::SetWindowFontScale(1.0f);
+        }
     }
     ImGui::PopFont();
 
-    // The credit line at the bottom right, in the muted text color.
+    // [ZeroLabs] 2026-12-23 3:49 PM - edited: the credit line back at the bottom right, in the muted text color
     ImGui::Dummy(ImVec2(0, 2.0f * scale_));
     const char* credit = "by ZeroLabs";
     float creditWidth = ImGui::CalcTextSize(credit).x;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), contentRight - creditWidth));
     ImGui::TextDisabled("%s", credit);
 
-    float contentBottom = body->DC.CursorMaxPos.y - body->Pos.y;
+    // [ZeroLabs] 2026-12-23 3:24 PM - edited: full content height, also while scrolled
+    float contentBottom = body->DC.CursorMaxPos.y - body->Pos.y + ImGui::GetScrollY();
     contentRight_ = contentRight;
 
     // [ZeroLabs] 2026-11-26 - The mapping panel's handle: a full-height strip on the body's right edge, at the seam
@@ -970,6 +1067,128 @@ ImVec2 MainWindow::DrawBody() {
     DrawPanelHandle(ImVec2(body->Pos.x + handleLeft, body->Pos.y), handleWidth, ImGui::GetIO().DisplaySize.y);
 
     return ImVec2(handleLeft + handleWidth, contentBottom + style.WindowPadding.y);
+}
+
+// [ZeroLabs] 2026-12-23 4:02 PM - added: the taskbar widget's device glyphs in the Battery section
+// The same shapes and proportions as the widget (widget.cpp): a keyboard outline with two rows of keys and a space
+// bar, and a mouse lying on its side with its wheel, both 62 x 34.7 units, drawn with ImGui so they stay sharp.
+namespace {
+
+void DrawGlyph(ImDrawList* list, ImVec2 at, float height, bool keyboard, ImU32 color) {
+    const float kGlyphWidth = 62.0f;
+    const float kGlyphHeight = 34.7f;
+    float unit = height / kGlyphHeight;
+    float width = kGlyphWidth * unit;
+    float line = 3.1f * unit;
+    float inset = line / 2.0f;
+    ImVec2 outlineMin(at.x + inset, at.y + inset);
+    ImVec2 outlineMax(at.x + width - inset, at.y + height - inset);
+    if (keyboard) {
+        list->AddRect(outlineMin, outlineMax, color, kGlyphWidth * 0.1f * unit - inset, 0, line);
+        float key = kGlyphWidth * 0.09f * unit;
+        for (int row = 0; row < 2; row++) {
+            for (int column = 0; column < 5; column++) {
+                float keyX = at.x + width * (0.15f + column * 0.153f);
+                float keyY = at.y + height * (0.22f + row * 0.24f);
+                list->AddRectFilled(ImVec2(keyX, keyY), ImVec2(keyX + key, keyY + key), color, key * 0.25f);
+            }
+        }
+        float barY = at.y + height * 0.71f;
+        list->AddRectFilled(ImVec2(at.x + width * 0.28f, barY), ImVec2(at.x + width * 0.72f, barY + key * 0.9f), color,
+                            key * 0.3f);
+    } else {
+        list->AddRect(outlineMin, outlineMax, color, height * 0.48f - inset, 0, line);
+        float wheelHeight = kGlyphWidth * 0.09f * unit;
+        float wheelX = at.x + width * 0.17f;
+        float wheelY = at.y + (height - wheelHeight) / 2.0f;
+        list->AddRectFilled(ImVec2(wheelX, wheelY), ImVec2(wheelX + height * 0.38f, wheelY + wheelHeight), color,
+                            wheelHeight / 2.0f);
+    }
+}
+
+}  // namespace
+
+// [ZeroLabs] 2026-12-23 4:14 PM - added: the widget's battery colors in the Battery section
+// The same rules as the widget and the tray icons (tray.cpp IconColors, dark palette: the window is always dark):
+// white, amber at 15% or less, red at 5% or less, green while charging if that setting is on, gray when the device
+// does not answer. The glyph follows the number only with "Glyph in the same color as the number", or when gray.
+ImVec4 BatteryNumberColor(const BatteryIcon& state, bool chargingGreen) {
+    auto rgb = [](int r, int g, int b) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f); };
+    bool isCharging = state.status == BatteryIcon::kCharging;
+    if (isCharging && chargingGreen) {
+        return rgb(108, 203, 95);
+    }
+    if (state.status != BatteryIcon::kOk && !isCharging) {
+        return rgb(150, 150, 150);
+    }
+    if (state.percent <= 5) {
+        return rgb(255, 77, 79);
+    }
+    if (state.percent <= 15) {
+        return rgb(255, 185, 0);
+    }
+    return kText;
+}
+
+void MainWindow::DrawBatteryRow(const DeviceView& view) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    float rowHeight = ImGui::GetFrameHeight();
+    float glyphHeight = ImGui::GetTextLineHeight() * 0.8f;
+    float glyphWidth = glyphHeight * 62.0f / 34.7f;
+    float gap = 14.0f * scale_;
+
+    // One row split into two equal halves; each glyph and its value centered in its half.
+    float left = style.WindowPadding.x;
+    float right = contentRight_ > left ? contentRight_ : ImGui::GetContentRegionAvail().x + left;
+    float half = (right - left) / 2.0f;
+    ImVec2 rowStart = ImGui::GetCursorScreenPos();
+    float windowX = ImGui::GetWindowPos().x - ImGui::GetScrollX();
+    const std::string* values[2] = {&view.keyboardText, &view.mouseText};
+    const BatteryIcon* states[2] = {&view.keyboardIcon, &view.mouseIcon};
+    for (int i = 0; i < 2; i++) {
+        ImVec4 numberColor = BatteryNumberColor(*states[i], ui_.chargingGreen);
+        bool answers = states[i]->status == BatteryIcon::kOk || states[i]->status == BatteryIcon::kCharging;
+        ImVec4 glyphColor = ui_.widgetGlyphColor || !answers ? numberColor : kText;
+        ImU32 color = ImGui::GetColorU32(glyphColor);
+        float textWidth = ImGui::CalcTextSize(values[i]->c_str()).x;
+        float itemWidth = glyphWidth + gap + textWidth;
+        float x = windowX + left + half * i + (half - itemWidth) / 2.0f;
+        DrawGlyph(list, ImVec2(x, rowStart.y + (rowHeight - glyphHeight) / 2.0f), glyphHeight, i == 0, color);
+        ImGui::SetCursorScreenPos(ImVec2(x + glyphWidth + gap, rowStart.y));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(numberColor, "%s", values[i]->c_str());
+        if (i == 0) {
+            ImGui::SameLine();
+        }
+    }
+}
+
+// [ZeroLabs] 2026-12-23 3:40 PM - added: the mark beside a sleep timeout after it was sent
+// A green check mark that fades out over 1.5 s when the device saved the value. A muted "asleep" for 3 s when it did
+// not answer: the app sends the saved value at its next wake. The slot is always reserved, so nothing moves.
+void MainWindow::SleepMark(bool keyboard, int resultId, bool saved) {
+    ImGui::SameLine(0.0f, 12.0f * scale_);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    float slotWidth = ImGui::CalcTextSize("asleep").x;
+    float height = ImGui::GetFrameHeight();
+    ImGui::Dummy(ImVec2(slotWidth, height));
+    if (resultId == 0 || sleepMarkAt_ == 0 || !sleepMarkFor_[keyboard ? 0 : 1]) {
+        return;
+    }
+    Uint64 age = SDL_GetTicks() - sleepMarkAt_;
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    if (saved && age < kMarkSavedMs) {
+        float alpha = 1.0f - float(age) / float(kMarkSavedMs);
+        ImVec4 color = kGreen;
+        color.w = alpha;
+        float size = height * 0.7f;
+        ImGui::RenderCheckMark(list, ImVec2(at.x, at.y + (height - size) / 2.0f), ImGui::GetColorU32(color), size);
+    }
+    if (!saved && age < kMarkAsleepMs) {
+        ImVec2 textSize = ImGui::CalcTextSize("asleep");
+        list->AddText(ImVec2(at.x, at.y + (height - textSize.y) / 2.0f), ImGui::GetColorU32(kMutedText), "asleep");
+    }
 }
 
 void MainWindow::DrawPanelHandle(ImVec2 at, float width, float height) {
