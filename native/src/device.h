@@ -113,6 +113,8 @@ private:
     void StartMouseWarning();
     void StopMouseWarning();
     void StartSettleApply();
+    // [ZeroLabs] 2026-12-24 2:38 AM - added: a low reading right after a wake is checked again
+    bool DoubtLowReading(Battery& battery, TimePoint wokeAt, bool& rechecked, int lastPercent, const char* name);
     void UpdateAutoResyncTimer();
     void UpdateLowBatteryAlert(const char* label, const Battery& battery, int& alertLevel);
     void ShowStatus(BatteryIcon keyboard, BatteryIcon mouse);
@@ -146,6 +148,13 @@ private:
     // True while that device holds the long timeout (as far as the app knows).
     TimePoint keepAwakeAt_ = TimePoint::max();
     bool keyboardLong_ = false;
+    // [ZeroLabs] 2026-12-24 2:38 AM - added: a low reading right after a wake is checked again
+    TimePoint keyboardWokeAt_ = {};
+    TimePoint mouseWokeAt_ = {};
+    bool keyboardRechecked_ = false;
+    bool mouseRechecked_ = false;
+    int lastKeyboardPercent_ = -1;
+    int lastMousePercent_ = -1;
     bool mouseLong_ = false;
     TimePoint lastWakeProbe_ = {};
     uint64_t probedInputTick_ = 0;

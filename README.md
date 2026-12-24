@@ -72,6 +72,7 @@ Some things work differently from Synapse. Most of them come from how the Turret
 - **Battery levels:** the app reads both batteries once every 60 seconds. A percentage can be up to a minute old.
 - **Charging:** the app checks for a charge cable every 10 seconds. The green charging color can take up to 10 seconds to show or go away.
 - **Sleep and wake-up:** a device that sleeps shows `--` in the widget. The app notices the sleep within 10 seconds. When you then press a key or move a mouse, the app checks the sleeping device at once (at most every 3 seconds), so a wake shows in about a second. It then sends all settings to that device, and it sends the brightness and the lighting again 5 seconds later. Input from any keyboard or mouse starts this check, because Windows does not say which device the input came from.
+- **Low reading after a wake:** right after a long sleep, the mouse can report 0-5% for a few seconds. So for 30 seconds after a wake, the app checks a reading of 5% or less again 3 seconds later, before it warns or blinks. The widget shows the last known level meanwhile.
 - **Receiver unplugged:** the widget shows `?`. After you plug the receiver in again, the app can take up to 60 seconds to reconnect. Then it sends all settings again. The tray menu item **Reconnect and apply all settings** does it at once.
 - **Taskbar room:** the widget checks the free space on the taskbar every 2 seconds, so it can take a moment to move or shrink after you open a new app.
 

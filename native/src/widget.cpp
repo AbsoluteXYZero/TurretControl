@@ -738,6 +738,10 @@ void TaskbarWidget::Update() {
         return;
     }
     bool shown = Place();
+    // [ZeroLabs] 2026-12-24 2:38 AM - added: log when the widget shows again after the tray icons stood in for it
+    if (shown && shown_ == 0) {
+        WriteLog("Taskbar widget: shown again.");
+    }
     if (!shown) {
         RemoveWindow();
         if (shown_ == 1) {

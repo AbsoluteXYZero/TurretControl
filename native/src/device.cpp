@@ -405,6 +405,34 @@ void Device::RunDueTimers() {
 
 // Settle apply: brightness and lighting sent a second time, 5 seconds after a connect or a wake. A device can restore
 // its own stored settings shortly after it wakes, which overwrites the first send.
+// [ZeroLabs] 2026-12-24 2:38 AM - added: a low reading right after a wake is checked again
+// The mouse's first battery reading after a long sleep can be 0-5% and correct itself seconds later: it started the
+// low-battery alert and the red blink at 0% on 2026-12-24, and the level was 33% a few seconds later. So for 30 s
+// after a wake, a reading of 5% or less (not charging) is not trusted until a second reading 3 s later agrees. The
+// widget shows the last known level meanwhile. Returns true while the reading is in doubt.
+bool Device::DoubtLowReading(Battery& battery, TimePoint wokeAt, bool& rechecked, int lastPercent, const char* name) {
+    TimePoint now = Clock::now();
+    bool recentWake = wokeAt != TimePoint{} && now - wokeAt < std::chrono::seconds(30);
+    bool low = battery.present && !battery.charging && battery.percent <= kDangerPercent;
+    if (!low || !recentWake) {
+        rechecked = false;
+        return false;
+    }
+    if (rechecked) {
+        // The second reading is also low: it is real.
+        rechecked = false;
+        return false;
+    }
+    rechecked = true;
+    statusAt_ = std::min(statusAt_, now + std::chrono::seconds(3));
+    WriteLog(std::string(name) + " reported " + std::to_string(battery.percent) +
+             "% right after waking. Checking again in 3 s.");
+    if (lastPercent > kDangerPercent) {
+        battery.percent = lastPercent;
+    }
+    return true;
+}
+
 void Device::StartSettleApply() {
     settleAt_ = Clock::now() + std::chrono::seconds(5);
 }
@@ -714,6 +742,24 @@ void Device::UpdateStatus() {
         StartSettleApply();
     }
 
+    // [ZeroLabs] 2026-12-24 2:38 AM - added: a low reading right after a wake is checked again
+    TimePoint checkedAt = Clock::now();
+    if (keyboardWoke) {
+        keyboardWokeAt_ = checkedAt;
+    }
+    if (mouseWoke) {
+        mouseWokeAt_ = checkedAt;
+    }
+    bool keyboardDoubtful =
+        DoubtLowReading(keyboardBattery, keyboardWokeAt_, keyboardRechecked_, lastKeyboardPercent_, "Keyboard");
+    bool mouseDoubtful = DoubtLowReading(mouseBattery, mouseWokeAt_, mouseRechecked_, lastMousePercent_, "Mouse");
+    if (keyboardBattery.present && !keyboardDoubtful) {
+        lastKeyboardPercent_ = keyboardBattery.percent;
+    }
+    if (mouseBattery.present && !mouseDoubtful) {
+        lastMousePercent_ = mouseBattery.percent;
+    }
+
     // The Spectrum thread stops sending to a device that sleeps (10 failed sends per second otherwise). The wake
     // above runs SetLighting, which turns it back on.
     if (!keyboardAwake) {
@@ -743,7 +789,8 @@ void Device::UpdateStatus() {
 
     // Mouse low-battery blink: on at 5% or less, awake, not charging. Off otherwise (an asleep mouse cannot blink;
     // the blink starts again when it wakes still low).
-    bool mouseLow = mouseAwake && !mouseBattery.charging && mouseBattery.percent <= kDangerPercent;
+    // [ZeroLabs] 2026-12-24 2:38 AM - edited: not on a doubtful reading right after a wake
+    bool mouseLow = mouseAwake && !mouseDoubtful && !mouseBattery.charging && mouseBattery.percent <= kDangerPercent;
     if (mouseLow) {
         StartMouseWarning();
     } else {
@@ -755,8 +802,13 @@ void Device::UpdateStatus() {
     SetTexts(FormatBattery(keyboardBattery.present, keyboardBattery.percent, keyboardBattery.charging),
              FormatBattery(mouseBattery.present, mouseBattery.percent, mouseBattery.charging));
 
-    UpdateLowBatteryAlert("Keyboard", keyboardBattery, keyboardAlertLevel_);
-    UpdateLowBatteryAlert("Mouse", mouseBattery, mouseAlertLevel_);
+    // [ZeroLabs] 2026-12-24 2:38 AM - edited: no alert on a doubtful reading right after a wake
+    if (!keyboardDoubtful) {
+        UpdateLowBatteryAlert("Keyboard", keyboardBattery, keyboardAlertLevel_);
+    }
+    if (!mouseDoubtful) {
+        UpdateLowBatteryAlert("Mouse", mouseBattery, mouseAlertLevel_);
+    }
 
     auto to_icon = [](const Battery& battery) {
         BatteryIcon icon;
@@ -833,7 +885,8 @@ void Device::ProbeWake() {
     if (keyboardAnswers || mouseAnswers) {
         // The full check applies all settings to a woken device.
         UpdateStatus();
-        statusAt_ = Clock::now() + std::chrono::seconds(60);
+        // [ZeroLabs] 2026-12-24 2:38 AM - edited: keeps an earlier check that UpdateStatus asked for (the 3 s recheck of a low reading)
+        statusAt_ = std::min(statusAt_, Clock::now() + std::chrono::seconds(60));
     }
 }
 

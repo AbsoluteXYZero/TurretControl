@@ -5,8 +5,8 @@
 1 ICON "TurretControl.ico"
 
 1 VERSIONINFO
-FILEVERSION 2,1,0,0
-PRODUCTVERSION 2,1,0,0
+FILEVERSION 2,1,1,0
+PRODUCTVERSION 2,1,1,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -16,9 +16,9 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "ZeroLabs"
             VALUE "FileDescription", "Turret Control"
-            VALUE "FileVersion", "2.1.0.0"
+            VALUE "FileVersion", "2.1.1.0"
             VALUE "ProductName", "Turret Control"
-            VALUE "ProductVersion", "2.1.0.0"
+            VALUE "ProductVersion", "2.1.1.0"
             VALUE "OriginalFilename", "TurretControl.exe"
         END
     END
