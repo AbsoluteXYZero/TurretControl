@@ -799,8 +799,21 @@ void Device::UpdateStatus() {
 
     keyboardAwake_ = keyboardAwake ? 1 : 0;
     mouseAwake_ = mouseAwake ? 1 : 0;
-    SetTexts(FormatBattery(keyboardBattery.present, keyboardBattery.percent, keyboardBattery.charging),
-             FormatBattery(mouseBattery.present, mouseBattery.percent, mouseBattery.charging));
+
+    // [ZeroLabs] 2026-12-26 10:24 AM - added: a doubtful reading with no earlier level shows "--"
+    // The app starts at 5 AM while the mouse sleeps, so at the first wake there is no last known level to show in
+    // place of the doubtful 0%. The 0% then flashed in the widget for 3 s (2026-12-26, 10:20 AM). The device shows
+    // as asleep ("--") until the 3 s recheck instead.
+    Battery keyboardShown = keyboardBattery;
+    Battery mouseShown = mouseBattery;
+    if (keyboardDoubtful && lastKeyboardPercent_ < 0) {
+        keyboardShown.present = false;
+    }
+    if (mouseDoubtful && lastMousePercent_ < 0) {
+        mouseShown.present = false;
+    }
+    SetTexts(FormatBattery(keyboardShown.present, keyboardShown.percent, keyboardShown.charging),
+             FormatBattery(mouseShown.present, mouseShown.percent, mouseShown.charging));
 
     // [ZeroLabs] 2026-12-24 2:38 AM - edited: no alert on a doubtful reading right after a wake
     if (!keyboardDoubtful) {
@@ -819,7 +832,8 @@ void Device::UpdateStatus() {
         }
         return icon;
     };
-    ShowStatus(to_icon(keyboardBattery), to_icon(mouseBattery));
+    // [ZeroLabs] 2026-12-26 10:24 AM - edited: the shown copies (see above)
+    ShowStatus(to_icon(keyboardShown), to_icon(mouseShown));
 }
 
 // Charging check every 10 seconds: reads only the charging state (07 84) of both devices, and runs the full status
