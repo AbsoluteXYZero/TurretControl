@@ -856,6 +856,14 @@ void Device::TestChargingChange() {
             }
             continue;
         }
+        // [ZeroLabs] 2026-12-27 10:31 AM - added: an answer from a device marked asleep is a wake
+        // On 2026-12-27 the mouse answered this check 11 s before the wake check after input saw the wake (keyboard:
+        // 8 s), and its lighting was out of step meanwhile. The full status check below applies all settings to it.
+        int awakeBefore = keyboard ? keyboardAwake_ : mouseAwake_;
+        if (awakeBefore == 0) {
+            WriteLog(std::string("Charging check: the ") + (keyboard ? "keyboard" : "mouse") + " answers.");
+            changed = true;
+        }
         int chargingNow = reply[1] == 1 ? 1 : 0;
         int chargingBefore = keyboard ? keyboardCharging_ : mouseCharging_;
         if (chargingBefore >= 0 && chargingBefore != chargingNow) {
@@ -966,6 +974,14 @@ void Device::ManageKeepAwake() {
                 target.isLong = true;
                 WriteLog(std::string(name) + ": kept awake (sleep timeout raised while there is input).");
             }
+        }
+        // [ZeroLabs] 2026-12-27 2:47 AM - added: no set-back tries to a device that sleeps
+        // On 2026-12-27 the keyboard answered "busy" to the set-back, then slept, and the set-back was sent again every
+        // 5 s for 4 minutes (all failed). A sleeping device cannot take it, and a wake sends its own timeout again
+        // (SetAllSettings), so the flag is cleared here.
+        if (!inUse && target.isLong && target.awake == 0) {
+            target.isLong = false;
+            continue;
         }
         if (!inUse && target.isLong) {
             SetSleepTimeout(target.keyboard, target.userSeconds);
